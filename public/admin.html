@@ -41,6 +41,15 @@
 
   <section class="panel">
     <h2>用户</h2>
+    <div class="tableTop">
+      <form class="tableSearch" id="usersSearchForm" novalidate>
+        <input id="usersSearch" type="search" autocomplete="off" spellcheck="false"
+               maxlength="50" placeholder="按 ID 或用户名搜索">
+        <button type="submit" class="tiny">搜索</button>
+        <button type="button" class="tiny ghost" id="usersSearchClear" hidden>清空</button>
+      </form>
+      <span class="tableCount" id="usersCount"></span>
+    </div>
     <table>
       <thead>
         <tr>
@@ -54,10 +63,20 @@
       </thead>
       <tbody id="usersBody"></tbody>
     </table>
+    <div id="usersPager" class="pager" hidden></div>
   </section>
 
   <section class="panel">
     <h2>页面</h2>
+    <div class="tableTop">
+      <form class="tableSearch" id="sitesSearchForm" novalidate>
+        <input id="sitesSearch" type="search" autocomplete="off" spellcheck="false"
+               maxlength="50" placeholder="按 ID 或用户名搜索">
+        <button type="submit" class="tiny">搜索</button>
+        <button type="button" class="tiny ghost" id="sitesSearchClear" hidden>清空</button>
+      </form>
+      <span class="tableCount" id="sitesCount"></span>
+    </div>
     <table>
       <thead>
         <tr>
@@ -71,6 +90,108 @@
       </thead>
       <tbody id="sitesBody"></tbody>
     </table>
+    <div id="sitesPager" class="pager" hidden></div>
+  </section>
+
+  <section class="panel">
+    <h2>模型配置</h2>
+    <p class="muted" style="font-size:13px;margin:0 0 14px">
+      用户在工作区顶部的下拉框里能选到的，就是这里<b>已启用</b>的模型。
+      停用只会把它们从选择器里藏起来，历史会话不会被删。
+    </p>
+
+    <div id="modelWarn" class="modelWarn" hidden></div>
+    <div id="modelRows" class="modelRows"></div>
+
+    <h2 style="margin-top:22px">添加 / 编辑模型</h2>
+    <form id="modelForm" class="modelForm" novalidate>
+      <input type="hidden" id="mfEditing" value="">
+
+      <label class="field">
+        <span class="label">Provider ID<span class="req">*</span></span>
+        <input id="mfId" type="text" maxlength="64" autocomplete="off" spellcheck="false"
+               placeholder="acme-gateway" required>
+        <span class="hint">小写字母开头，只能用字母、数字和 <code>-</code> <code>.</code> <code>_</code>。
+          输入空格会自动转成连字符。会话会记住它，编辑时不可改。</span>
+      </label>
+
+      <label class="field">
+        <span class="label">显示名称<span class="req">*</span></span>
+        <input id="mfLabel" type="text" maxlength="80" autocomplete="off" placeholder="Acme Gateway"
+               required>
+      </label>
+
+      <label class="field wide">
+        <span class="label">API 地址</span>
+        <input id="mfBaseURL" type="text" maxlength="500" autocomplete="off" spellcheck="false"
+               placeholder="https://gateway.example/v1">
+        <span class="hint">OpenAI 兼容协议要带上 /v1，末尾有没有斜杠都行。</span>
+      </label>
+
+      <label class="field">
+        <span class="label">API 协议</span>
+        <select id="mfApi"></select>
+      </label>
+
+      <label class="field">
+        <span class="label">实际模型 ID</span>
+        <input id="mfModel" type="text" maxlength="120" autocomplete="off" spellcheck="false"
+               placeholder="留空则与 Provider ID 相同">
+      </label>
+
+      <label class="field wide">
+        <span class="label">API 密钥</span>
+        <!-- 眼睛按钮在输入框里，点一下明文/密文切换。
+             autocomplete="new-password" 是必须的：不加会被浏览器的密码管理器
+             自动填进旧密码，保存时把正确的 key 静默覆盖掉。 -->
+        <span class="keyWrap">
+          <input id="mfKey" type="password" maxlength="200" autocomplete="new-password"
+                 placeholder="输入 API 密钥">
+          <button type="button" class="keyEye" id="mfKeyEye" title="显示 / 隐藏"
+                  aria-label="显示或隐藏密钥" aria-pressed="false">
+            <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">
+              <path class="eyeOpen" d="M1.5 12S5 5.5 12 5.5 22.5 12 22.5 12 19 18.5 12 18.5 1.5 12 1.5 12Z"
+                    fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+              <circle class="eyeOpen" cx="12" cy="12" r="3.2"
+                      fill="none" stroke="currentColor" stroke-width="1.8"/>
+              <path class="eyeOff" d="M3 3l18 18" fill="none" stroke="currentColor"
+                    stroke-width="1.8" stroke-linecap="round" style="display:none"/>
+            </svg>
+          </button>
+        </span>
+        <span class="hint" id="mfKeyHint">加密后入库，之后只能看到掩码。留空表示不修改（新建时则是不配）。</span>
+      </label>
+
+      <label class="field">
+        <span class="label">上下文窗口（token）</span>
+        <input id="mfContext" type="number" min="1000" max="2000000" step="1000" value="128000">
+      </label>
+
+      <label class="field">
+        <span class="label">输出上限（token）</span>
+        <input id="mfOutput" type="number" min="256" max="200000" step="256" value="8192">
+      </label>
+
+      <div class="field wide">
+        <div class="checks">
+          <label><input type="checkbox" id="mfTools" checked> 支持工具调用</label>
+          <label><input type="checkbox" id="mfVision" checked> 支持图片</label>
+          <label><input type="checkbox" id="mfReasoning"> 思考型模型</label>
+          <label><input type="checkbox" id="mfEnabled" checked> 启用</label>
+        </div>
+        <span class="hint">不支持工具调用的模型不能用来改页面（agent 靠工具读写文件）。</span>
+      </div>
+
+      <div class="modelFormFoot">
+        <button type="submit" id="mfSubmit">保存</button>
+        <button type="button" class="ghost" id="mfProbe">测试连接</button>
+        <button type="button" class="ghost" id="mfCancel" hidden>取消编辑</button>
+        <span class="muted" id="mfMsg" style="font-size:12px"></span>
+      </div>
+
+      <!-- 测试结果：分两步展示，哪一步失败一目了然 -->
+      <div class="probeBox" id="probeBox" hidden></div>
+    </form>
   </section>
 
   <div id="msg" class="result" hidden></div>
@@ -81,11 +202,56 @@
 MP.topbar({ active: 'create' });
 
 const usersBody = document.getElementById('usersBody');
+const usersPager = document.getElementById('usersPager');
 const sitesBody = document.getElementById('sitesBody');
+const sitesPager = document.getElementById('sitesPager');
+const modelRows = document.getElementById('modelRows');
+const modelWarn = document.getElementById('modelWarn');
+const modelForm = document.getElementById('modelForm');
+const mfId = document.getElementById('mfId');
+const mfLabel = document.getElementById('mfLabel');
+const mfBaseURL = document.getElementById('mfBaseURL');
+const mfApi = document.getElementById('mfApi');
+const mfModel = document.getElementById('mfModel');
+const mfKey = document.getElementById('mfKey');
+const mfKeyEye = document.getElementById('mfKeyEye');
+const mfKeyHint = document.getElementById('mfKeyHint');
+const mfContext = document.getElementById('mfContext');
+const mfOutput = document.getElementById('mfOutput');
+const mfTools = document.getElementById('mfTools');
+const mfVision = document.getElementById('mfVision');
+const mfReasoning = document.getElementById('mfReasoning');
+const mfEnabled = document.getElementById('mfEnabled');
+const mfSubmit = document.getElementById('mfSubmit');
+const mfProbe = document.getElementById('mfProbe');
+const probeBox = document.getElementById('probeBox');
+const mfCancel = document.getElementById('mfCancel');
+const mfMsg = document.getElementById('mfMsg');
+const mfEditing = document.getElementById('mfEditing');
+const usersSearchForm = document.getElementById('usersSearchForm');
+const usersSearch = document.getElementById('usersSearch');
+const usersSearchClear = document.getElementById('usersSearchClear');
+const sitesSearchForm = document.getElementById('sitesSearchForm');
+const sitesSearch = document.getElementById('sitesSearch');
+const sitesSearchClear = document.getElementById('sitesSearchClear');
+const usersCount = document.getElementById('usersCount');
+const sitesCount = document.getElementById('sitesCount');
 const summary = document.getElementById('summary');
 const msg = document.getElementById('msg');
 
 let hideTimer = null;
+
+// 两张表的分页 / 搜索状态。服务端每页 10 条，顺序沿用各自原来的排序。
+const PAGE_SIZE = 10;
+let usersPage = 1;
+let usersQuery = '';   // 用户表的搜索词（空 = 不搜）
+let sitesPage = 1;
+let sitesQuery = '';   // 页面表的搜索词（空 = 不搜）
+
+// 模型配置的状态
+let MODELS = [];              // 后台拿到的完整列表
+let CAN_ENCRYPT = false;      // 服务器有没有配 MODEL_SECRET
+let API_OPTIONS = [{ id: 'openai-completions', label: 'OpenAI Chat Completions' }];
 
 /** 造一个只放文本的单元格 `<td>`（className 可选）；返回的元素还没挂进表格，由调用方 append。 */
 function td(text, className) {
@@ -145,15 +311,16 @@ async function api(url, options) {
 }
 
 /**
- * 用 GET /api/admin/users 返回的用户数组重建用户表（先清空 tbody，空数组时显示一行「还没有用户」）。
+ * 用 GET /api/admin/users 返回的用户数组重建用户表（先清空 tbody，空数组时显示一行提示）。
  * 账号列优先显示 username，没有才退回 email；操作按钮按当前状态在「封禁 / 解封」之间切换。
+ * emptyText 由调用方给：没搜过是「还没有用户」，搜过是「没有匹配的用户」。
  */
-function renderUsers(users) {
+function renderUsers(users, emptyText) {
   usersBody.textContent = '';
 
   if (users.length === 0) {
     const row = document.createElement('tr');
-    const cell = td('还没有用户');
+    const cell = td(emptyText || '还没有用户');
     cell.colSpan = 6;
     cell.className = 'empty';
     row.appendChild(cell);
@@ -193,17 +360,118 @@ function renderUsers(users) {
   });
 }
 
+/** 表格右上角那行统计文案：搜过就显示「找到 N 个 / 共 M 个」。 */
+function paintCount(el, total, query, unit) {
+  if (!el) return;
+  el.textContent = query ? '找到 ' + total + ' 个' + unit : '共 ' + total + ' 个' + unit;
+}
+
+/** 「清空」按钮只在有搜索词时出现。 */
+function paintSearchClear(btn, query) {
+  if (btn) btn.hidden = !query;
+}
+
 /**
- * 用 GET /api/admin/sites 返回的页面数组重建页面表（空数组时显示一行「还没有页面」）。
+ * 画一个翻页器（两张表共用同一套逻辑，只是挂到不同容器、点回来调不同函数）。
+ *
+ * 只有一页时整个藏起来（不显示一堆没用的按钮）。
+ * 页码窗口最多 7 格，超出用省略号——158 个用户按 10 条一页有 16 页，
+ * 直接铺出来会把面板撑得很长。
+ *
+ * @param {HTMLElement} box      挂载容器（.pager）
+ * @param {object} state         { total, page, pages, size, unit }
+ *   unit 是量词，用户表「个」、页面表「个」，将来要改也好改
+ * @param {(to:number)=>void} onGo  点页码时的回调
+ */
+function paintPager(box, state, onGo) {
+  box.textContent = '';
+  if (state.pages <= 1) {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+
+  const slot = (label, to, opt) => {
+    const o = opt || {};
+    const el = document.createElement(o.disabled || o.active ? 'span' : 'button');
+    if (el.tagName === 'BUTTON') el.type = 'button';
+    el.className = 'pg' + (o.active ? ' active' : '') + (o.disabled ? ' disabled' : '');
+    el.textContent = label;
+    if (!o.disabled && !o.active && to != null) {
+      el.addEventListener('click', () => {
+        onGo(to);
+        box.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      });
+    }
+    box.appendChild(el);
+  };
+  const dots = () => {
+    const s = document.createElement('span');
+    s.className = 'pg dots';
+    s.textContent = '…';
+    box.appendChild(s);
+  };
+
+  const { page, pages } = state;
+
+  slot('上一页', page - 1, { disabled: page <= 1 });
+
+  if (pages <= 7) {
+    for (let i = 1; i <= pages; i += 1) slot(String(i), i, { active: i === page });
+  } else {
+    const start = Math.max(2, page - 2);
+    const end = Math.min(pages - 1, page + 2);
+    slot('1', 1, { active: page === 1 });
+    if (start > 2) dots();
+    for (let i = start; i <= end; i += 1) slot(String(i), i, { active: i === page });
+    if (end < pages - 1) dots();
+    slot(String(pages), pages, { active: page === pages });
+  }
+
+  slot('下一页', page + 1, { disabled: page >= pages });
+
+  // 当前范围提示：一眼知道「第 11–20 个 / 共 158 个」
+  const info = document.createElement('span');
+  info.className = 'pagerInfo';
+  const from = (page - 1) * state.size + 1;
+  const to = Math.min(state.total, page * state.size);
+  info.textContent = '第 ' + from + '–' + to + ' 个，共 ' + state.total + ' 个';
+  box.appendChild(info);
+}
+
+/** 只刷新用户表（封禁 / 解封 / 翻页 / 搜索都走它，不动轮播位和页面表）。 */
+async function reloadUsers() {
+  try {
+    const query = new URLSearchParams({ page: String(usersPage), size: String(PAGE_SIZE) });
+    if (usersQuery) query.set('q', usersQuery);
+    const data = await api('/api/admin/users?' + query.toString());
+
+    // 服务端会把越界页码钳回来，本地跟着它走
+    usersPage = data.page;
+    renderUsers(data.users, usersQuery ? '没有匹配的用户' : '');
+    paintPager(usersPager, { total: data.total, page: data.page, pages: data.pages, size: data.size },
+      (to) => { usersPage = to; reloadUsers(); });
+    paintCount(usersCount, data.total, usersQuery, '用户');
+    paintSearchClear(usersSearchClear, usersQuery);
+    return data;
+  } catch (err) {
+    showMsg(false, err.message);
+    return null;
+  }
+}
+
+/**
+ * 用 GET /api/admin/sites 返回的页面数组重建页面表（空数组时显示一行提示）。
  * 归属列取 owner_username / owner_email，都没有时显示「（无归属）」；每行带「下线 / 恢复」和「删除」。
  * 删除按钮把整个 site 对象交给 removeSite —— 那边要用 site.name 拼确认文案，所以不能只传 id。
+ * emptyText 由调用方给：没搜过是「还没有页面」，搜过是「没有匹配的页面」。
  */
-function renderSites(sites) {
+function renderSites(sites, emptyText) {
   sitesBody.textContent = '';
 
   if (sites.length === 0) {
     const row = document.createElement('tr');
-    const cell = td('还没有页面');
+    const cell = td(emptyText || '还没有页面');
     cell.colSpan = 6;
     cell.className = 'empty';
     row.appendChild(cell);
@@ -250,10 +518,30 @@ function renderSites(sites) {
   });
 }
 
+/** 只刷新页面表（下线 / 恢复 / 删除 / 翻页 / 搜索都走它）。 */
+async function reloadSites() {
+  try {
+    const query = new URLSearchParams({ page: String(sitesPage), size: String(PAGE_SIZE) });
+    if (sitesQuery) query.set('q', sitesQuery);
+    const data = await api('/api/admin/sites?' + query.toString());
+
+    sitesPage = data.page;
+    renderSites(data.sites, sitesQuery ? '没有匹配的页面' : '');
+    paintPager(sitesPager, { total: data.total, page: data.page, pages: data.pages, size: data.size },
+      (to) => { sitesPage = to; reloadSites(); });
+    paintCount(sitesCount, data.total, sitesQuery, '页面');
+    paintSearchClear(sitesSearchClear, sitesQuery);
+    return data;
+  } catch (err) {
+    showMsg(false, err.message);
+    return null;
+  }
+}
+
 /**
  * 封禁 / 解封一个用户：POST /api/admin/users/:id/status。
  * 服务端只认 'active' 和 'banned'，其它值一律当 'active'；也会拒绝管理员封自己。
- * 成功后整页重拉（loadAll），失败把后端消息交给 showMsg。
+ * 成功后只重拉用户表（不整页重拉）：这样翻到第 8 页封一个人，仍停在第 8 页。
  */
 async function setUserStatus(id, status) {
   try {
@@ -263,7 +551,7 @@ async function setUserStatus(id, status) {
       body: JSON.stringify({ status: status }),
     });
     showMsg(true, '已更新');
-    await loadAll();
+    await reloadUsers();
   } catch (err) {
     showMsg(false, err.message);
   }
@@ -271,8 +559,9 @@ async function setUserStatus(id, status) {
 
 /**
  * 下线 / 恢复一个页面：POST /api/admin/sites/:id/status。
- * 服务端只认 'active' 和 'offline'，其它值一律当 'active'；成功后整页重拉（loadAll）。
+ * 服务端只认 'active' 和 'offline'，其它值一律当 'active'。
  * 「下线」只是状态标记，页面和文件都还在，随时可以恢复。
+ * 成功后只重拉页面表，理由同 setUserStatus。
  */
 async function setSiteStatus(id, status) {
   try {
@@ -282,7 +571,7 @@ async function setSiteStatus(id, status) {
       body: JSON.stringify({ status: status }),
     });
     showMsg(true, '已更新');
-    await loadAll();
+    await reloadSites();
   } catch (err) {
     showMsg(false, err.message);
   }
@@ -303,6 +592,445 @@ async function removeSite(site) {
     showMsg(false, err.message);
   }
 }
+
+// ---------------------------------------------------------------- 模型配置
+
+/**
+ * 拉模型列表并重画。改完任何一个开关都调它。
+ * 返回值给 loadAll 用来算统计。
+ */
+async function reloadModels() {
+  try {
+    const data = await api('/api/admin/models');
+    MODELS = data.models || [];
+    CAN_ENCRYPT = Boolean(data.canEncrypt);
+    API_OPTIONS = data.apis && data.apis.length ? data.apis : API_OPTIONS;
+    renderApiOptions();
+    renderModels();
+    return data;
+  } catch (err) {
+    showMsg(false, err.message);
+    return null;
+  }
+}
+
+/** 协议下拉框只有一项也照常渲染，将来加协议不用改这里。 */
+function renderApiOptions() {
+  const cur = mfApi.value;
+  mfApi.textContent = '';
+  API_OPTIONS.forEach((a) => {
+    const opt = document.createElement('option');
+    opt.value = a.id;
+    opt.textContent = a.label;
+    mfApi.appendChild(opt);
+  });
+  if (cur && API_OPTIONS.some((a) => a.id === cur)) mfApi.value = cur;
+}
+
+/** 一个能力小标签。 */
+function modelTag(text, kind) {
+  const el = document.createElement('span');
+  el.className = 'modelTag' + (kind ? ' ' + kind : '');
+  el.textContent = text;
+  return el;
+}
+
+/** 画模型列表：一行一个，左边名字 + 元信息，右边一排操作。 */
+function renderModels() {
+  modelRows.textContent = '';
+
+  // 没配 MODEL_SECRET 时给一条醒目提示：不然后台点保存会莫名其妙失败
+  if (!CAN_ENCRYPT) {
+    modelWarn.hidden = false;
+    modelWarn.textContent = '服务器没有配置 MODEL_SECRET，无法加密保存 API Key。'
+      + '现在只能使用环境变量 LLM_API_KEY 兜底；要让后台能存 key，'
+      + '请在服务器环境变量里加一行 MODEL_SECRET=<一串随机字符> 再重启服务。';
+  } else {
+    modelWarn.hidden = true;
+  }
+
+  if (!MODELS.length) {
+    const empty = document.createElement('div');
+    empty.className = 'empty';
+    empty.textContent = '还没有配置任何模型。在下面添加一个，用户才能在工作区里选到它。';
+    modelRows.appendChild(empty);
+    return;
+  }
+
+  MODELS.forEach((m) => {
+    const row = document.createElement('div');
+    row.className = 'modelRow' + (m.enabled ? '' : ' off');
+
+    const main = document.createElement('div');
+    main.className = 'modelRowMain';
+
+    const nameLine = document.createElement('div');
+    nameLine.className = 'modelRowName';
+    const strong = document.createElement('span');
+    strong.textContent = m.label || m.id;
+    nameLine.appendChild(strong);
+    const code = document.createElement('code');
+    code.textContent = m.id;
+    nameLine.appendChild(code);
+    if (m.isDefault) nameLine.appendChild(modelTag('默认', 'ok'));
+    if (m.isCompact) nameLine.appendChild(modelTag('压缩'));
+    if (!m.enabled) nameLine.appendChild(modelTag('已停用'));
+    main.appendChild(nameLine);
+
+    const meta = document.createElement('div');
+    meta.className = 'modelRowMeta';
+    if (m.provider) meta.appendChild(document.createTextNode(m.provider));
+    meta.appendChild(modelTag(m.supportsTools ? '支持工具' : '不支持工具', m.supportsTools ? '' : 'warn'));
+    if (m.supportsVision) meta.appendChild(modelTag('看图'));
+    if (m.reasoning) meta.appendChild(modelTag('思考型'));
+    // key 状态：三种情况分开说，管理员一眼知道该不该去补
+    if (m.keyBroken) meta.appendChild(modelTag('密钥解不开（换过 MODEL_SECRET？）', 'warn'));
+    else if (!m.hasKey) meta.appendChild(modelTag('缺 API Key', 'warn'));
+    else meta.appendChild(modelTag('Key ' + m.keyMask));
+    if (m.threadCount > 0) meta.appendChild(modelTag(m.threadCount + ' 个会话在用'));
+    main.appendChild(meta);
+
+    row.appendChild(main);
+
+    const ops = document.createElement('div');
+    ops.className = 'modelOps';
+
+    ops.appendChild(tinyButton('编辑', 'ghost', () => startEdit(m)));
+    ops.appendChild(tinyButton(m.enabled ? '停用' : '启用', 'ghost', () => toggleModel(m)));
+    if (!m.isDefault) ops.appendChild(tinyButton('设为默认', 'ghost', () => setDefault(m)));
+    if (!m.isCompact) ops.appendChild(tinyButton('设为压缩', 'ghost', () => setCompact(m)));
+    ops.appendChild(tinyButton('删除', 'danger', () => removeModel(m)));
+
+    row.appendChild(ops);
+    modelRows.appendChild(row);
+  });
+}
+
+/** 停用 / 启用。 */
+async function toggleModel(m) {
+  try {
+    await api('/api/admin/models/' + encodeURIComponent(m.id) + '/enabled', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: !m.enabled }),
+    });
+    showMsg(true, m.enabled ? '已停用「' + m.label + '」' : '已启用「' + m.label + '」');
+    await reloadModels();
+  } catch (err) {
+    showMsg(false, err.message);
+  }
+}
+
+/** 设为默认模型（全局唯一，服务端会把别的清掉）。 */
+async function setDefault(m) {
+  try {
+    await api('/api/admin/models/' + encodeURIComponent(m.id) + '/default', { method: 'PUT' });
+    showMsg(true, '默认模型已改为「' + m.label + '」');
+    await reloadModels();
+  } catch (err) {
+    showMsg(false, err.message);
+  }
+}
+
+/** 设为压缩专用模型。 */
+async function setCompact(m) {
+  try {
+    await api('/api/admin/models/' + encodeURIComponent(m.id) + '/compact', { method: 'PUT' });
+    showMsg(true, '压缩将使用「' + m.label + '」');
+    await reloadModels();
+  } catch (err) {
+    showMsg(false, err.message);
+  }
+}
+
+/** 删除。按需求不额外弹确认，直接删。 */
+async function removeModel(m) {
+  try {
+    const data = await api('/api/admin/models/' + encodeURIComponent(m.id), { method: 'DELETE' });
+    let text = '已删除「' + m.label + '」';
+    if (data.usedBy > 0) text += '（有 ' + data.usedBy + ' 个会话在用它，那些会话下次发消息会提示换模型）';
+    if (data.newDefault) text += '，默认模型已自动切换到 ' + data.newDefault;
+    showMsg(true, text);
+    if (mfEditing.value === m.id) resetForm();
+    await reloadModels();
+  } catch (err) {
+    showMsg(false, err.message);
+  }
+}
+
+/** 把一条模型填进表单，进入编辑态。 */
+function startEdit(m) {
+  mfEditing.value = m.id;
+  mfId.value = m.id;
+  mfId.disabled = true;              // id 是会话里记着的键，改名会让历史会话失联
+  mfLabel.value = m.label || '';
+  mfBaseURL.value = m.baseURL || '';
+  mfApi.value = m.api || 'openai-completions';
+  mfModel.value = m.model || '';
+  mfKey.value = '';
+  setKeyVisible(false);              // 编辑态默认密文
+  mfKeyHint.textContent = m.hasKey
+    ? '已配置（' + (m.keyMask || '****') + '）。留空表示不修改。'
+    : '当前没有配置 key，填一个才能用。';
+  mfContext.value = String(m.contextWindow || 128000);
+  mfOutput.value = String(m.maxOutput || 8192);
+  mfTools.checked = Boolean(m.supportsTools);
+  mfVision.checked = Boolean(m.supportsVision);
+  mfReasoning.checked = Boolean(m.reasoning);
+  mfEnabled.checked = Boolean(m.enabled);
+  mfSubmit.textContent = '保存修改';
+  mfCancel.hidden = false;
+  mfMsg.textContent = '';
+  mfId.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  mfLabel.focus();
+}
+
+/** 清空表单，回到「新建」态。 */
+function resetForm() {
+  mfEditing.value = '';
+  modelForm.reset();
+  mfId.disabled = false;
+  mfContext.value = '128000';
+  mfOutput.value = '8192';
+  mfApi.value = API_OPTIONS[0].id;
+  mfKeyHint.textContent = '加密后入库，之后只能看到掩码。留空表示不修改（新建时则是不配）。';
+  mfSubmit.textContent = '保存';
+  mfCancel.hidden = true;
+  mfMsg.textContent = '';
+  setKeyVisible(false);   // 回到密文态，别把上次的明文状态带过来
+  probeBox.hidden = true; // 上次的测试结果不该留着误导
+  probeBox.textContent = '';
+}
+
+modelForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  mfMsg.textContent = '';
+
+  const editing = mfEditing.value;
+  // 新建时再洗一遍：万一用户没触发 input 事件（比如自动填充）
+  const id = editing || cleanModelId(mfId.value);
+  const label = mfLabel.value.trim();
+  const baseURL = mfBaseURL.value.trim();
+
+  // 前端先拦一遍。后端也会校验，但让用户等一次网络往返才知道「名字没填」
+  // 体验很差 —— 而且错误信息出现在表单底部，容易看不见。
+  const focusField = (el, message) => {
+    mfMsg.textContent = message;
+    el.focus();
+    el.classList.add('invalid');
+    setTimeout(() => el.classList.remove('invalid'), 1600);
+  };
+
+  if (!id) return focusField(mfId, 'Provider ID 不能为空');
+  if (!MODEL_ID_RE_FE.test(id)) {
+    return focusField(mfId, 'ID 要以小写字母开头，只能用字母、数字和 - . _');
+  }
+  if (!label) return focusField(mfLabel, '显示名称不能为空');
+  if (!baseURL) return focusField(mfBaseURL, 'API 地址不能为空');
+  if (!/^https?:\/\//i.test(baseURL)) {
+    return focusField(mfBaseURL, 'API 地址要以 http:// 或 https:// 开头');
+  }
+
+  const payload = {
+    id,
+    label,
+    baseURL,
+    api: mfApi.value,
+    model: mfModel.value.trim() || id,
+    contextWindow: Number(mfContext.value) || 128000,
+    maxOutput: Number(mfOutput.value) || 8192,
+    supportsTools: mfTools.checked,
+    supportsVision: mfVision.checked,
+    reasoning: mfReasoning.checked,
+    enabled: mfEnabled.checked,
+  };
+  // key 三态：编辑时空着 = 不改；新建时不传 = 不配
+  const typedKey = mfKey.value.trim();
+  if (typedKey) payload.apiKey = typedKey;
+  else if (!editing) payload.apiKey = '';
+
+  // 地址不以 /v1 结尾只警告不拦：少数网关确实不带 /v1，
+  // 但绝大多数 OpenAI 兼容服务都要，写错了会 404 且很难查。
+  if (!/\/v1\/?$/.test(baseURL)) {
+    mfMsg.textContent = '提示：OpenAI 兼容地址通常以 /v1 结尾，确认一下再保存（仍然可以保存）';
+  }
+
+  mfSubmit.disabled = true;
+  mfSubmit.textContent = editing ? '保存中…' : '添加中…';
+  try {
+    const url = '/api/admin/models' + (editing ? '?id=' + encodeURIComponent(editing) : '');
+    await api(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    showMsg(true, editing ? '已保存「' + payload.label + '」' : '已添加「' + payload.label + '」');
+    resetForm();
+    await reloadModels();
+  } catch (err) {
+    mfMsg.textContent = err.message;   // 表单错误就地显示，比顶部提示更靠近操作点
+  } finally {
+    mfSubmit.disabled = false;
+    // 用触发时的 editing 判断：resetForm() 已经把 mfEditing 清空了
+    mfSubmit.textContent = editing ? '保存修改' : '保存';
+  }
+});
+
+mfCancel.addEventListener('click', resetForm);
+
+/* ----------------------------------------------------------------
+   测试连接
+   ----------------------------------------------------------------
+   保存前先试一次，把两类最容易犯、又最难自查的错误当场暴露：
+     1. API 地址填成官网页面 → /models 返回 404
+     2. 模型 ID 打错         → /chat/completions 返回 model_not_found
+
+   不写库，所以填错了也没关系，改完再点一次就行。
+   ---------------------------------------------------------------- */
+
+function renderProbe(data) {
+  probeBox.hidden = false;
+  probeBox.textContent = '';
+  probeBox.className = 'probeBox ' + (data.ok ? 'ok' : 'bad');
+
+  const line = (step) => {
+    const row = document.createElement('div');
+    row.className = 'probeRow ' + (step.ok ? 'ok' : 'bad');
+    const icon = document.createElement('span');
+    icon.className = 'probeIcon';
+    icon.textContent = step.ok ? '✓' : '✕';
+    const text = document.createElement('span');
+    text.className = 'probeText';
+    text.textContent = (step.name ? step.name + '：' : '') + step.detail;
+    row.appendChild(icon);
+    row.appendChild(text);
+    return row;
+  };
+
+  if (data.step1) probeBox.appendChild(line(data.step1));
+  if (data.step2) probeBox.appendChild(line(data.step2));
+
+  // 地址和密钥都通了，但模型 id 不在网关清单里 —— 单独提醒一句
+  if (data.ok && data.modelInGateway === false) {
+    const warn = document.createElement('div');
+    warn.className = 'probeNote';
+    warn.textContent = `注意：「${mfModel.value.trim() || mfId.value.trim()}」不在网关返回的模型清单里，`
+      + '但调用是成功的。如果之后报 model_not_found，改这个字段。';
+    probeBox.appendChild(warn);
+  }
+
+  // 成功时把网关的模型清单列出来，方便照着填「实际模型 ID」
+  if (data.gatewayModels && data.gatewayModels.length) {
+    const list = document.createElement('div');
+    list.className = 'probeNote';
+    list.textContent = `网关共提供 ${data.gatewayCount} 个模型：`
+      + data.gatewayModels.join('、');
+    probeBox.appendChild(list);
+  }
+}
+
+mfProbe.addEventListener('click', async () => {
+  const baseURL = mfBaseURL.value.trim();
+  const typedKey = mfKey.value.trim();
+
+  // 编辑已有模型时不填 key 也能测 —— 服务端会用库里那个
+  if (!baseURL) {
+    probeBox.hidden = false;
+    probeBox.className = 'probeBox bad';
+    probeBox.textContent = '先填 API 地址';
+    return;
+  }
+
+  mfProbe.disabled = true;
+  const old = mfProbe.textContent;
+  mfProbe.textContent = '测试中…';
+
+  try {
+    // 不用 api()：它在 ok:false 时直接抛错，而这里需要读分步结果来渲染
+    const res = await fetch('/api/admin/models/probe', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: mfEditing.value || mfId.value.trim(),
+        baseURL,
+        model: mfModel.value.trim(),
+        apiKey: typedKey,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.message || '请求失败');
+    renderProbe(data);
+  } catch (err) {
+    probeBox.hidden = false;
+    probeBox.className = 'probeBox bad';
+    probeBox.textContent = err.message || '测试失败';
+  } finally {
+    mfProbe.disabled = false;
+    mfProbe.textContent = old;
+  }
+});
+
+/* ----------------------------------------------------------------
+   密钥显隐
+   ----------------------------------------------------------------
+   默认密文（password）。点眼睛切成明文看自己填了什么。
+   为什么需要：粘贴的 key 常常多一个空格或少了几个字符，
+   密文状态下根本看不出来，只能反复重填。
+   ---------------------------------------------------------------- */
+
+function setKeyVisible(show) {
+  mfKey.type = show ? 'text' : 'password';
+  mfKeyEye.setAttribute('aria-pressed', show ? 'true' : 'false');
+  mfKeyEye.title = show ? '隐藏' : '显示';
+  // 睁眼 / 闭眼两个图形切换
+  mfKeyEye.querySelectorAll('.eyeOpen').forEach((el) => { el.style.display = show ? 'none' : ''; });
+  mfKeyEye.querySelectorAll('.eyeOff').forEach((el) => { el.style.display = show ? '' : 'none'; });
+  mfKeyEye.classList.toggle('on', show);
+}
+
+mfKeyEye.addEventListener('click', () => {
+  setKeyVisible(mfKey.type === 'password');
+  // 切回密文时不保留焦点处的光标位置，直接选中便于整段替换
+  if (mfKey.type === 'password') mfKey.focus();
+});
+
+/* ----------------------------------------------------------------
+   Provider ID 实时清洗
+   ----------------------------------------------------------------
+   后端只认 [a-z][a-z0-9._-]*，但输入框不管这些。
+   用户在「open design」里敲个空格，要等点保存才被后端拒，
+   还看不懂为什么。这里输入时就转好：
+     空格 → 连字符（「open design」比「opendesign」更符合直觉）
+     大写 → 小写
+     其它非法字符 → 直接删掉
+   ---------------------------------------------------------------- */
+
+const MODEL_ID_RE_FE = /^[a-z][a-z0-9._-]{0,63}$/;
+
+function cleanModelId(raw) {
+  let v = String(raw ?? '')
+    .toLowerCase()
+    .replace(/\s+/g, '-')                 // 空格转连字符
+    .replace(/[^a-z0-9._-]/g, '');        // 其余非法字符删掉
+  // 首字符必须是小写字母：如果开头是数字 / 符号，先补一个 a
+  if (v && !/^[a-z]/.test(v)) v = 'a' + v.replace(/^[^a-z0-9._-]+/, '');
+  return v.slice(0, 64);
+}
+
+mfId.addEventListener('input', () => {
+  const before = mfId.value;
+  const after = cleanModelId(before);
+  if (after !== before) {
+    // 记住光标位置，避免中途输入时跳到末尾
+    const pos = Math.max(0, mfId.selectionStart - (before.length - after.length));
+    mfId.value = after;
+    try { mfId.setSelectionRange(pos, pos); } catch { /* 某些浏览器在 type=number 上不支持 */ }
+  }
+  // 编辑态不改 id，也不做校验
+  if (mfEditing.value) return;
+  if (!after) { mfMsg.textContent = ''; return; }
+  mfMsg.textContent = MODEL_ID_RE_FE.test(after) ? '' : 'ID 要以小写字母开头';
+});
 
 // ---------------------------------------------------------------- 首页轮播位
 
@@ -494,32 +1222,60 @@ bannerForm.addEventListener('submit', async (e) => {
 // ---------------------------------------------------------------- 用户 / 站点
 
 /**
- * 拉取后台概览并整体刷新：GET /api/me、/api/admin/users、/api/admin/sites 三个并发，
- * 写顶部统计条和两张表。启动时调一次，之后每次改动成功都会再调一次。
- * 陷阱：/api/me 对匿名请求也返回 200 + user:null，真正拦住非管理员的是后两个接口的
- * 401 / 403，它们让 api() 抛错，结果只剩一条错误提示、两张表保持空白。
+ * 首次加载 / 手工刷新：先拉 /api/me 校验登录态，再让两张表各刷一次，
+ * 然后拉轮播位和模型列表。
+ * 页面初始渲染走这里；之后的翻页、搜索、封禁、下线、改模型都只调各自的 reload。
+ * 陷阱：/api/me 对匿名请求也返回 200 + user:null，真正拦住非管理员的是
+ * 各管理接口的 401 / 403（让 api() 抛错），结果只剩一条错误提示、表格保持空白。
  */
 async function loadAll() {
   try {
-    const results = await Promise.all([
-      api('/api/me'),
-      api('/api/admin/users'),
-      api('/api/admin/sites'),
-    ]);
+    await api('/api/me');
 
-    // results[0] 是 /api/me，用于校验登录态
-    const users = results[1];
-    const sites = results[2];
+    const users = await reloadUsers();
+    const sites = await reloadSites();
+    if (users && sites) {
+      summary.textContent = users.total + ' 个用户 · ' + sites.total + ' 个页面';
+    }
 
-    summary.textContent = users.total + ' 个用户 · ' + sites.total + ' 个页面';
-
-    renderUsers(users.users);
-    renderSites(sites.sites);
+    await reloadModels();
     await loadBanners();
   } catch (err) {
     showMsg(false, err.message);
   }
 }
+
+// ---------------------------------------------------------------- 搜索
+
+/**
+ * 给一张表挂上搜索框：提交 / 清空时把页码重置回第 1 页再重新取数。
+ * 搜索后必须回第 1 页——否则第 12 页搜出 3 条结果会看到空白。
+ */
+function bindSearch(form, input, clearBtn, onSearch) {
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    onSearch(input.value.trim());
+  });
+  clearBtn.addEventListener('click', () => {
+    input.value = '';
+    onSearch('');
+  });
+  // 边打边搜没必要（每敲一个字都打一次数据库），输入框清空时顺手回全量
+  input.addEventListener('input', () => {
+    if (input.value === '') onSearch('');
+  });
+}
+
+bindSearch(usersSearchForm, usersSearch, usersSearchClear, (kw) => {
+  usersQuery = kw;
+  usersPage = 1;
+  reloadUsers();
+});
+bindSearch(sitesSearchForm, sitesSearch, sitesSearchClear, (kw) => {
+  sitesQuery = kw;
+  sitesPage = 1;
+  reloadSites();
+});
 
 loadAll();
 </script>

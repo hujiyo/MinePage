@@ -23,7 +23,6 @@ import {
   MAX_COVER_BYTES,
   MAX_EXPORT_BYTES,
   MAX_USER_TOTAL_BYTES,
-  DRAFT_TTL_HOURS,
   SESSION_COOKIE,
   SESSION_TTL_DAYS,
   COOKIE_SECURE,
@@ -31,7 +30,6 @@ import {
   SITE_TITLE_MAX,
   SITE_DESC_MAX,
   SITE_MESSAGE_MAX,
-  SITE_MESSAGES_KEEP,
   BIO_MAX,
   COMMENT_MAX,
   MAX_COINS_PER_SITE,
@@ -49,6 +47,7 @@ import {
   authenticate,
   changePassword,
   countUsers,
+  countUsersMatching,
   createSession,
   createUser,
   deleteAccount,
@@ -70,15 +69,14 @@ import { issueCode, consumeCode } from './lib/verification.js';
 import { handleMcp } from './lib/mcp/server.js';
 import { createMcpToken, listMcpTokens, revokeMcpToken } from './lib/mcp/tokens.js';
 import {
-  addSiteMessage,
   assertStorageBudget,
+  countAllSites,
   countDraftsByOwner,
   countSiteFiles,
   countSites,
   createSite,
   createThread,
   deleteSite,
-  deleteThread,
   ensureDefaultThread,
   findSiteByUsername,
   findSiteHeaderById,
@@ -90,14 +88,11 @@ import {
   listAllSites,
   listDraftSitesByOwner,
   listSiteFiles,
-  listSiteMessages,
   listSitesByOwner,
-  listThreadMessages,
   listThreads,
   openSiteDraft,
   publishDraft,
   publishDraftSite,
-  pruneDraftSites,
   publishSiteZip,
   removeSiteFile,
   setSiteStatus,
@@ -126,21 +121,33 @@ import {
   toolSchemas,
 } from './lib/agent/tools.js';
 import {
-  AGENT_DEFAULT_MODEL,
-} from './lib/config.js';
-import {
   MODES,
+  allModels,
+  adminModelList,
   canonicalMode,
   canonicalModelId,
+  compactModelId,
+  countThreadsUsingModel,
+  defaultModelId,
+  deleteModel,
+  isModelReady,
+  loadModels,
   modelApiKey,
-  pickUsableModel,
+  modelsLoaded,
   probeModel,
   publicModeList,
   publicModelList,
   resolveModel,
+  seedModelsIfEmpty,
+  setCompactModel,
+  setDefaultModel,
+  upsertModel,
 } from './lib/agent/models.js';
-import { LlmError } from './lib/agent/llm.js';
+import { canEncrypt, encryptSecret, maskSecret } from './lib/agent/crypto.js';
+import { LlmError } from './lib/agent/errors.js';
 import { runAgent } from './lib/agent/loop.js';
+import { deleteThreadWithCheckpoints, deleteSiteCheckpoints } from './lib/agent/thread-lifecycle.js';
+import { readThreadHistory, readSiteHistory } from './lib/agent/history.js';
 import {
   clearThreadSummary,
   compactThread,
@@ -158,6 +165,7 @@ import {
 } from './lib/agent/attachments.js';
 import { cancel as cancelRunningTask, register as registerRunningTask, unregister as unregisterRunningTask } from './lib/agent/running.js';
 import {
+  appendEvents,
   assertDailyQuota,
   cancelTask,
   createTask,
@@ -165,6 +173,9 @@ import {
   findLiveTaskByThread,
   findTask,
   finishTask,
+  listTasksByThread,
+  loadEventsForTasks,
+  loadTaskEvents,
   markRunning,
   pruneTasks,
   publicTask,
@@ -1518,7 +1529,12 @@ async function handleSiteDelete(req, res, [username, name]) {
   const site = await ownSiteOrRespond(req, res, user, username, name);
   if (!site) return;
 
+  // 删站是级联的（site → agent_threads 有外键），但 checkpoint 表没有外键，
+  // 所以先把会话列表查出来，删站后一个个清检查点。
+  const threads = await listThreads(site.id).catch(() => []);
   await deleteSite(site.id);
+  await deleteSiteCheckpoints(site.id, threads).catch(() => {});
+
   sendJson(res, 200, { ok: true });
 }
 
@@ -1770,14 +1786,17 @@ async function handleSiteMessagesList(req, res, [username, name]) {
     sendJson(res, 200, {
       ok: true,
       thread,
-      messages: await listThreadMessages(threadId, SITE_MESSAGES_KEEP),
+      // 历史现在从 LangGraph 检查点读（site_messages 已停用）
+      messages: await readThreadHistory(site.id, threadId),
     });
     return;
   }
 
+  // 不带 threadId 的老接口：把这个会话的历史都拼出来
+  const threads = await listThreads(site.id).catch(() => []);
   sendJson(res, 200, {
     ok: true,
-    messages: await listSiteMessages(site.id, SITE_MESSAGES_KEEP),
+    messages: await readSiteHistory(site.id, threads.map((t) => t.id)),
   });
 }
 
@@ -1844,39 +1863,37 @@ async function handleSiteMessageAdd(req, res, [username, name]) {
     return;
   }
 
-  // 先看看有没有可用模型，没有就直接告诉用户怎么配，别让他等一轮空跑。
-  // 用 pickUsableModel（带探活）而不是 pickDefaultModel：本机 Ollama 没启动时
-  // 「key 不需要所以算可用」会把用户带进一轮必然失败的请求。
+  // 选哪个模型：会话记的优先，没记过才用后台设的默认模型。
+  //
+  // **不做静默降级**：会话记的模型如果被停用 / 删掉 / key 失效，直接报错让用户
+  // 自己在下拉框里换一个。理由是悄悄换模型会让人以为自己还在用某个模型，
+  // 排查问题时完全看不出真实情况（比如「我明明用的 Claude」）。
   let modelId = thread.model || null;
-  if (modelId && !(await probeModel(modelId))) {
-    // 会话里记的模型现在连不上了：降级到当前可用的，并告诉用户实际用了哪个
-    const fallback = await pickUsableModel(AGENT_DEFAULT_MODEL);
-    if (!fallback) {
-      sendJson(res, 503, {
-        ok: false,
-        message: '这个对话选的模型现在连不上，也没有别的可用模型。请检查服务器上的模型配置。',
-        code: 'NO_MODEL',
-      });
-      return;
-    }
-    modelId = fallback;
-  } else if (!modelId) {
-    modelId = await pickUsableModel(AGENT_DEFAULT_MODEL);
-  }
+  if (!modelId) modelId = defaultModelId();
 
   const cfg = modelId ? resolveModel(modelId) : null;
   if (!cfg) {
     sendJson(res, 503, {
       ok: false,
-      message: '还没有可用的模型。请先在服务器上配置 LLM_API_KEY 环境变量再重启服务。',
+      message: modelId
+        ? `这个对话选的模型「${modelId}」已经不存在了，请在顶部换成别的模型再发。`
+        : '还没有可用的模型。请让管理员在后台「模型配置」里添加一个模型。',
       code: 'NO_MODEL',
     });
     return;
   }
-  if (cfg.apiKeyEnv && !modelApiKey(cfg)) {
+  if (!cfg.enabled) {
     sendJson(res, 503, {
       ok: false,
-      message: `模型「${cfg.label}」缺少 API Key（环境变量 ${cfg.apiKeyEnv}）`,
+      message: `模型「${cfg.label}」已被管理员停用，请在顶部换成别的模型再发。`,
+      code: 'MODEL_DISABLED',
+    });
+    return;
+  }
+  if (!modelApiKey(cfg)) {
+    sendJson(res, 503, {
+      ok: false,
+      message: `模型「${cfg.label}」没有配置 API Key，请让管理员在后台补上。`,
       code: 'NO_KEY',
     });
     return;
@@ -1897,8 +1914,16 @@ async function handleSiteMessageAdd(req, res, [username, name]) {
     return;
   }
 
-  // 用户消息先落库：即便任务失败，用户说的这句话也不能丢
-  const mine = await addSiteMessage(site.id, 'user', content, thread.id, attachIds);
+  // 用户消息不再写 site_messages（那张表已停用）。
+  // 它会作为本轮的新增消息进 LangGraph，被检查点自动持久化。
+  // 但接口返回体里还要带这条消息给前端做乐观更新，所以这里造一个等价的。
+  const mine = {
+    id: `local-${Date.now()}`,
+    role: 'user',
+    content,
+    attach_ids: attachIds.join(','),
+    created_at: new Date().toISOString(),
+  };
 
   // 图片本体在后台任务里再读（这里少一次大 BLOB 查询）
   const attachments = attachIds.length
@@ -1910,6 +1935,10 @@ async function handleSiteMessageAdd(req, res, [username, name]) {
     threadId: thread.id,
     userId: user.id,
     model: modelId,
+    // 用户输入和附件都记在任务行上 —— 刷新后靠它画用户气泡，
+    // 不再去检查点里捞（那条路要靠内容匹配，中断轮必然对不上）。
+    userText: content,
+    attachIds,
   });
 
   // 后台跑，不阻塞响应
@@ -1949,6 +1978,31 @@ async function runAgentTask({
   taskId, cfg, site, userId, threadId, mode = 'code', userText, attachments = [],
 }) {
   const progress = [];
+  /**
+   * 细粒度事件流（前端渲染「执行过程」用）：
+   *   turn_start / llm_start / reasoning_delta / tool_start / tool_end / retry / step_end / turn_end
+   */
+  const events = [];
+  /** 思考内容缓冲：模型的 reasoning 增量先拼在这里，再按「未落库的部分」切成事件 */
+  let reasoningBuf = '';
+  /** reasoningBuf 里已经落过库的字符数 —— 只追加它之后的新内容，避免重复 */
+  let reasoningFlushed = 0;
+  let lastReasonFlush = 0;
+  /**
+   * 正文（模型对用户说的话）缓冲 + 游标。
+   *
+   * 为什么要单独记一份：正文以前只累加进 `streamed`（最后写 agent_tasks.result），
+   * 于是「模型每一步说的那句过渡话」在事件流里完全不存在 —— 面板只能显示
+   * 「思考 + 工具」，看不到「我先看一下…」「现在改成亮色…」这些话。
+   * 把它们也做成事件，前端才能按时间顺序把 思考 / 说话 / 工具 穿插起来。
+   */
+  let textBuf = '';
+  let textFlushed = 0;
+  let lastTextFlush = 0;
+  /** 已经写进 agent_task_events 的事件条数（数组下标游标） */
+  let appendedCount = 0;
+  /** 下一次 appendEvents 用的起始 seq（因为 INSERT IGNORE，撞号不会报错但会丢行，必须自己维护） */
+  let eventSeq = 1;
   // 登记取消句柄：用户点「停止」时由 /cancel 接口触发这个 signal
   const signal = registerRunningTask(taskId);
 
@@ -1966,19 +2020,138 @@ async function runAgentTask({
     updatePartial(taskId, streamed).catch(() => {});
   };
 
+  /**
+   * 把事件流写库。
+   *
+   * 双写：
+   *   1. updateProgress → agent_tasks.events（整包快照，v1 回退用）
+   *   2. appendEvents   → agent_task_events（只追加，v2 主路径）
+   *
+   * 第 2 条是这次改造的重点：老路径每次都要重写整包 JSON，越跑越慢、
+   * 还要截断（截断会切坏结构）。新路径只写「这轮新增的几条」。
+   */
+  const pushEvents = (id, list) => {
+    updateProgress(id, events.length, progress, list).catch(() => {});
+
+    // 只追加还没写过的部分：eventSeq 是「下一条该用的 seq」
+    if (list.length > appendedCount) {
+      const fresh = list.slice(appendedCount);
+      appendedCount = list.length;
+
+      // **seq 必须在这里同步预留，不能在 then 回调里才加。**
+      //
+      // 踩过的坑：原来写的是
+      //     appendEvents(id, fresh, eventSeq).then(next => { eventSeq = next })
+      // 看起来没问题，但 pushEvents 是**同步连续调用**的（一个工具跑完会接连
+      // 触发 tool_end、step_end、turn_end，中间没有 await）。第二次调用时
+      // 第一次的 Promise 还没 resolve，eventSeq 仍是旧值 —— 于是两批事件
+      // 用了重叠的 seq，INSERT IGNORE 把后写的那批**整行静默丢弃**。
+      // 症状就是：库里 tool_start 有 5 条、tool_end 只剩 2 条，
+      // 界面上工具行有「开始」没有「结果」，看着像「思维链丢了」。
+      const startSeq = eventSeq;
+      eventSeq = startSeq + fresh.length;   // 先占位，且是同步的
+      appendEvents(id, fresh, startSeq)
+        .catch(() => { /* 事件写失败不能影响生成 */ });
+    }
+  };
+
+  /**
+   * 把「还没落库的思考增量」追加成事件。
+   *
+   * **每次调用都 push 一条新事件，绝不原地修改已有事件。**
+   *
+   * 这里踩过一个非常隐蔽的坑（2026-11）：
+   *   为了少写几行，曾经把新增量 `+=` 到数组末尾已有的事件对象上。
+   *   但 pushEvents 的增量游标是按**数组长度**算的：
+   *       const fresh = list.slice(appendedCount);
+   *       appendedCount = list.length;
+   *   原地修改后长度不变 → pushEvents 认为「没有新事件」→ **一个字节都不写**。
+   *   症状：库里只剩第一次 push 的那 2–3 个字，而内存和日志里是全的，
+   *   用户看到的就是「思考内容怎么缺了」。
+   *
+   *   想用 pop+push 或退游标来救都⾏不通：appendEvents 是 INSERT IGNORE
+   *   按 (task_id, seq) 写的，重写会换 seq 造成重复行。
+   *
+   * 写入频率用**节流**控制，而不是靠合并：
+   *   250ms 一次 ≈ 每秒 4 条，一段 20 秒的思考约 80 条事件，
+   *   完全可接受，也不再需要合并那套容易出错的逻辑。
+   *
+   * @param {boolean} force 强制刷（工具开始/结束时用，保证顺序边界清晰）
+   */
+  const flushReasoning = (force = false) => {
+    if (reasoningBuf.length <= reasoningFlushed) return;
+    const now = Date.now();
+    if (!force && now - lastReasonFlush < FLUSH_MS) return;
+
+    const delta = reasoningBuf.slice(reasoningFlushed);
+    reasoningFlushed = reasoningBuf.length;
+    lastReasonFlush = now;
+
+    // 单条别太大：8KB 切一段，避免一条事件撑爆行
+    const CHUNK = 8000;
+    for (let i = 0; i < delta.length; i += CHUNK) {
+      events.push({ type: 'reasoning_delta', text: delta.slice(i, i + CHUNK), at: now });
+    }
+  };
+
+  /**
+   * 把「还没落库的正文增量」追加成 text 事件。
+   *
+   * 和 flushReasoning 的区别：正文是**给用户看的话**，不是内心戏。
+   * 前端据此在时间线里插一段正常颜色的段落，读起来就是
+   * 「想了 → 说了 → 做了 → 又想了 → 又说了」。
+   *
+   * @param {boolean} force 强制刷（工具开始/轮次结束时用，保证顺序边界清晰）
+   */
+  const flushText = (force = false) => {
+    if (textBuf.length <= textFlushed) return;
+    const now = Date.now();
+    if (!force && now - lastTextFlush < FLUSH_MS) return;
+
+    const delta = textBuf.slice(textFlushed);
+    textFlushed = textBuf.length;
+    lastTextFlush = now;
+
+    const CHUNK = 8000;
+    for (let i = 0; i < delta.length; i += CHUNK) {
+      events.push({ type: 'text', text: delta.slice(i, i + CHUNK), at: now });
+    }
+  };
+
+  /**
+   * **统一的落库调度**：永远按「思考 → 正文」的固定顺序刷。
+   *
+   * 为什么必须统一（这是本地代码引入错序的第二个根源）：
+   *   flushReasoning 和 flushText 各有一个 250ms 的节流计时器，
+   *   两者**独立触发**。思考往往比正文早开始几百毫秒，
+   *   于是可能出现「思考的剩余部分」比「正文」晚一个周期才落：
+   *       t=0   R1 落
+   *       t=120 T1 落
+   *       t=250 R2 落     ← 顺序变成 R1 T1 R2，界面就是「想/说/想」
+   *
+   *   上游网关本身是「整段思考推完才推正文」（实测确认），
+   *   所以只要我们**每次都先把思考刷完再刷正文**，落库顺序就和上游一致。
+   *
+   * @param {boolean} force 是否忽略节流立即刷（工具/轮次边界用）
+   */
+  const flushBoth = (force = false) => {
+    flushReasoning(force);
+    flushText(force);
+  };
+
   try {
     await markRunning(taskId);
 
-    // 这个会话的历史（不含刚写进去的这条用户消息，它由 userText 单独传）。
-    // 注意**不在这里 slice(-40)**：旧代码硬砍 40 条，把 480k 的窗口用成了 1.2 万 token。
-    // 真正该在哪一层裁，交给 buildHistory 按 token 预算算。
-    const rows = await listThreadMessages(threadId, SITE_MESSAGES_KEEP);
-    const history = rows.filter((m) => m.content !== userText || m.role !== 'user');
+    // 历史不再从 site_messages 读 —— 检查点是唯一来源，
+    // runAgent 只传本轮新增消息，历史靠 checkpointer 自动追加。
+    //
+    // 压缩（compact）仍然保留：它把很久以前的对话压成摘要，
+    // 由 agent 节点在需要时注入 system prompt。这里只负责「要不要压」和取摘要。
 
     // 会话太长就先压一次（超出阈值才真的调模型，否则这行几乎零开销）
     let summary = '';
     try {
-      const compactResult = await compactThread({ threadId, rows: history });
+      const compactResult = await compactThread({ threadId, rows: await readThreadHistory(site.id, threadId) });
       if (compactResult.compacted) {
         summary = compactResult.summary;
         console.log(
@@ -1987,7 +2160,7 @@ async function runAgentTask({
         );
       }
     } catch (err) {
-      // 压缩失败不影响这一轮：buildHistory 还会按预算裁
+      // 压缩失败不影响这一轮
       console.error('[compact]', err?.message ?? err);
     }
     // 压缩后重新取一次摘要（compactThread 成功时已经写库了）
@@ -2000,18 +2173,55 @@ async function runAgentTask({
       cfg,
       site,
       userId,
-      history,
       userText,
       mode,
       attachments,
       summary,
       signal,
-      // 流式：每段文字追加到缓冲并节流落库，前端轮询就能看到「正在生成」
-      onDelta: (text) => {
+      // 传给 LangGraph 当 checkpoint 的 thread_id：同一会话共一条检查点链，
+      // 崩溃后能用同一个 threadId 续跑
+      threadId,
+      // 流式：正文和思考分开落库。
+      // 思考内容不混进正文（否则最终回复里会掺进模型的内心戏），
+      // 而是单独攒一份，按增量切成 reasoning_delta 事件给前端折叠显示。
+      //
+      // 正文（text）也做成事件 —— 模型每一步都会对用户说一句过渡话
+      //（"我先看一下…" / "现在改成亮色…"），这些话串起整个执行过程。
+      // 以前它们只进 agent_tasks.result，面板里看不到，时间线是断的。
+      onDelta: (text, kind) => {
+        if (kind === 'reasoning') {
+          reasoningBuf += text;
+          // 思考**立即落库，不节流**。
+          //
+          // 为什么要去掉节流（2026-11 实测后改）：
+          //   以前思考也用 250ms 节流，结果 reasoning 被切成「前半段 / ... 后半段」
+          //   两次落库。而正文往往在这两次之间开始到达，最终顺序变成
+          //       R(前半) → T → R(后半)
+          //   这正是界面上「半句话 / 一段思考 / 另外半句」的成因。
+          //
+          //   上游网关本身是「整段思考推完才推正文」（实测 401 次 onDelta
+          //   的原始顺序是纯 R → T，没有交错），所以只要思考一到就落，
+          //   正文自然不会插到它中间。
+          //
+          //   写入频率：思考是 token 级推送，这里每个 chunk 都会落一次。
+          //   pushEvents 本身有 appendEvents 的批量 INSERT，且失败静默，
+          //   实测开销可接受（一轮通常几百次，每次一行）。
+          flushBoth(true);
+          pushEvents(taskId, events);
+          return;
+        }
         streamed += text;
+        textBuf += text;
+        // 正文保持节流（250ms）：它比思考长得多，逐 token 落库没必要。
+        // 走 flushBoth 是为了顺带把任何漏网的思考先刷出去（顺序保险）。
+        if (textBuf.length > textFlushed) {
+          flushBoth(false);
+          pushEvents(taskId, events);
+        }
         flushPartial();
       },
       onStep: (step) => {
+        // 保留老的 summary 数组（兼容老前端 + 用于版本标签里的「改了 N 处」）
         progress.push({
           name: step.name,
           ok: step.ok,
@@ -2021,10 +2231,33 @@ async function runAgentTask({
         });
         // 开始调工具了，说明这一轮的「说话」部分告一段落：立刻落一次
         flushPartial(true);
+        // 思考和正文都要在工具之前落完，保证「先想、再说、再做」的顺序不乱
+        flushBoth(true);
         // 进度写库失败不能影响主流程，吞掉
-        updateProgress(taskId, step.step, progress).catch(() => {});
+        updateProgress(taskId, step.step, progress, events).catch(() => {});
+      },
+      // 细粒度事件流：前端渲染成可折叠的「执行过程」
+      onEvent: (event) => {
+        // 工具事件是天然的「顺序边界」：落它之前先把攒着的思考和正文刷出去，
+        // 否则会出现「工具结果排在思考前面」这种顺序错乱。
+        //
+        // turn_end 必须算边界：它一旦进数组，deriveTrace 就认为这一轮结束了。
+        // 要是之后还追加 reasoning_delta，那截思考会被算成「下一轮」——
+        // 界面上会凭空多出一个只有思考内容、没有任何工具的空轮。
+        if (event.type === 'tool_start' || event.type === 'tool_end'
+          || event.type === 'retry' || event.type === 'llm_start'
+          || event.type === 'turn_end') {
+          flushBoth(true);
+        }
+        events.push(event);
+        // 工具跑完/模型开始思考/重试，都是值得立刻刷新的节点
+        pushEvents(taskId, events);
       },
     });
+
+    // 收尾：最后一段思考和正文（可能还没节流出去）必须落库，否则刷新后少一截
+    flushBoth(true);
+    pushEvents(taskId, events);
 
     // 记一个版本（状态点）。语义是「改完之后的样子」，所以必须在循环结束后记。
     // 被用户中断时也要记 —— 中断前已经改的文件必须能回滚/能再看到。
@@ -2042,7 +2275,9 @@ async function runAgentTask({
 
     const replyText = result.text;
 
-    const reply = await addSiteMessage(site.id, 'agent', replyText, threadId);
+    // 回复不再写 site_messages —— agent 的 AIMessage 已经由检查点持久化。
+    // 任务表和检查点各管一摊：任务表给前端轮询进度，检查点给历史和恢复。
+    const reply = { id: `task-${taskId}`, role: 'agent', content: replyText };
 
     if (result.abortedByUser) {
       await cancelTask(taskId, { text: replyText, steps: progress });
@@ -2054,12 +2289,8 @@ async function runAgentTask({
     // 同时把当前状态标成「已修改」，界面上不会假装它还等于某个版本。
     if (saved && saved.skipped) {
       await markDirty(site.id).catch(() => {});
-      await addSiteMessage(
-        site.id,
-        'agent',
-        `提醒：这次改动${saved.reason}，所以没能存成一个版本，这次改动回退不了。`,
-        threadId,
-      );
+      // 这条提醒只走任务表（前端从 task.text 能看到），不进检查点
+      console.warn('[agent] 版本未保存:', saved.reason);
     }
 
     return { reply, saved };
@@ -2070,13 +2301,7 @@ async function runAgentTask({
 
     console.error('[agent-task]', taskId, err?.code ?? '', message);
 
-    // 失败也要给用户一句人话，否则前端只能显示「失败」
-    await addSiteMessage(
-      site.id,
-      'agent',
-      `这边出了点问题：${message}。可以再试一次，或者换个说法。`,
-      threadId,
-    ).catch(() => {});
+    // 失败给用户一句人话：进任务表，前端从 task.error 显示
     await failTask(taskId, message, progress).catch(() => {});
   } finally {
     // 不管什么结局都要摘掉取消句柄，否则 Map 会一直涨
@@ -2236,7 +2461,7 @@ async function handleThreadCompact(req, res, [username, name, id]) {
   if (body.reset === true) await clearThreadSummary(thread.id);
 
   try {
-    const rows = await listThreadMessages(thread.id, SITE_MESSAGES_KEEP);
+    const rows = await readThreadHistory(site.id, thread.id);
     const result = await compactThread({ threadId: thread.id, rows });
     sendJson(res, 200, { ok: true, ...result });
   } catch (err) {
@@ -2256,7 +2481,8 @@ async function handleThreadDelete(req, res, [username, name, id]) {
   const thread = await threadOrRespond(res, site, id);
   if (!thread) return;
 
-  await deleteThread(thread.id);
+  // 删会话要连 LangGraph 的检查点一起清 —— 检查点表没有外键，不显式清会留孤儿行
+  await deleteThreadWithCheckpoints(site.id, thread.id);
   sendJson(res, 200, { ok: true });
 }
 
@@ -2271,7 +2497,12 @@ async function handleThreadMessages(req, res, [username, name, id]) {
   const thread = await threadOrRespond(res, site, id);
   if (!thread) return;
 
-  const messages = await listThreadMessages(thread.id, SITE_MESSAGES_KEEP);
+  // 历史从检查点读。检查点不存附件 id（图片只在当轮发给模型，不进长期历史），
+  // 所以 attach_ids 统一给空串，下面的附件补全逻辑自然跳过。
+  const messages = (await readThreadHistory(site.id, thread.id)).map((m) => ({
+    ...m,
+    attach_ids: '',
+  }));
 
   // 把 attach_ids 拆成数组并补上图片元信息（不含字节，前端按 id 单独取图）。
   // 一次批量查，避免每条消息一个查询。
@@ -2280,6 +2511,35 @@ async function handleThreadMessages(req, res, [username, name, id]) {
   )];
   const metas = allIds.length ? await listAttachmentMeta(site.id, allIds) : [];
   const metaById = new Map(metas.map((m) => [Number(m.id), m]));
+
+  // 把这一轮轮的执行过程（思考 / 工具调用 / 耗时）一起带回去。
+  // 前端靠它重建「已完成 · N 步操作」那个折叠面板 —— 以前只有轮询时才有，
+  // 刷新一次就全丢了（用户报的问题）。
+  //
+  // 事件不再从 agent_tasks.events 里读（那一列是整包快照，可能被截坏），
+  // 改成批量查 agent_task_events，查不到再回退 v1。一次查询，避免 N+1。
+  const taskRows = await listTasksByThread(thread.id);
+  const eventsByTask = await loadEventsForTasks(taskRows);
+
+  // 任务上的图片也要补元信息：任务行自带「用户气泡」所需的一切，
+  // 所以附件 id 得在这里一起解析，不能再靠 messages 那条路。
+  const taskAttachIds = [...new Set(
+    taskRows.flatMap((r) => String(r.attach_ids || '').split(',').filter(Boolean).map(Number)),
+  )];
+  const taskMetas = taskAttachIds.length ? await listAttachmentMeta(site.id, taskAttachIds) : [];
+  const taskMetaById = new Map(taskMetas.map((m) => [Number(m.id), m]));
+
+  // 诊断：老任务没有 user_text，刷新后只能画「面板 + 回复气泡」（没有用户气泡）。
+  // 这是**预期行为**（存量数据不迁移），但量大的话值得留一条日志。
+  if (taskRows.length) {
+    const legacy = taskRows.filter((r) => r.user_text == null).length;
+    if (legacy > 0) {
+      console.warn(
+        `[agent] thread=${thread.id} 有 ${legacy}/${taskRows.length} 条老任务没有 user_text，`
+        + '刷新后这些轮次不显示用户气泡（新任务不受影响）',
+      );
+    }
+  }
 
   sendJson(res, 200, {
     ok: true,
@@ -2291,6 +2551,16 @@ async function handleThreadMessages(req, res, [username, name, id]) {
         attachIds: ids,
         attachments: ids.map((id) => metaById.get(id)).filter(Boolean),
       };
+    }),
+    // 任务侧现在是**自足**的：每条任务自带 userText / attachIds / text / view，
+    // 前端按任务顺序渲染即可，不需要再和 messages 做内容配对。
+    tasks: taskRows.map((row) => {
+      const task = publicTask(row, eventsByTask.get(row.id) ?? null);
+      // 真正取图走 GET /attachments/:id，这里只给元信息（不含字节）
+      task.attachments = (task.attachIds ?? [])
+        .map((id) => taskMetaById.get(id))
+        .filter(Boolean);
+      return task;
     }),
   });
 }
@@ -2493,7 +2763,7 @@ async function handleAgentTools(req, res) {
   const user = await requireLogin(req, res);
   if (!user) return;
 
-  const defaultModel = await pickUsableModel(AGENT_DEFAULT_MODEL);
+  const defaultModel = defaultModelId();
   const models = await publicModelList(defaultModel);
 
   sendJson(res, 200, {
@@ -2528,7 +2798,10 @@ async function handleAgentTask(req, res, [taskId]) {
     return;
   }
 
-  sendJson(res, 200, { ok: true, task: publicTask(row) });
+  // 事件优先从 agent_task_events（v2，只追加、不会被截坏）读，
+  // 读不到再回退 agent_tasks.events（v1，老任务）。见 loadTaskEvents 的注释。
+  const events = await loadTaskEvents(row);
+  sendJson(res, 200, { ok: true, task: publicTask(row, events) });
 }
 
 /**
@@ -3491,13 +3764,43 @@ async function handleMcpTokenRevoke(req, res, [id]) {
 
 // ---------------------------------------------------------------- 管理接口
 
+/** 后台两张表共用的分页尺寸：默认每页 10 条。 */
+const ADMIN_PAGE_SIZE = 10;
+
+/**
+ * 从 ?page / ?size / ?q 里读出分页参数。
+ * q 是搜索词：纯数字按 ID 精确匹配，其它按用户名模糊匹配（口径在 lib 的查询里）。
+ */
+function adminPageParams(url) {
+  const size = Math.min(100, Math.max(1, Number(url.searchParams.get('size')) || ADMIN_PAGE_SIZE));
+  const q = String(url.searchParams.get('q') ?? '').trim().slice(0, 50);
+  return { size, q };
+}
+
+/** 按 total/size 把越界的 page 钳回合法范围，并算出页数。 */
+function clampAdminPage(rawPage, total, size) {
+  const pages = Math.max(1, Math.ceil(total / size));
+  // 越界钳到边界：删掉最后一条后停在末尾那页不会看到空白表
+  const page = Math.min(pages, Math.max(1, Number(rawPage) || 1));
+  return { page, pages };
+}
+
 async function handleAdminUsers(req, res) {
   if (!(await requireAdmin(req, res))) return;
 
+  const url = new URL(req.url, 'http://internal');
+  const { size, q } = adminPageParams(url);
+  const total = await countUsersMatching(q);
+  const { page, pages } = clampAdminPage(url.searchParams.get('page'), total, size);
+
   sendJson(res, 200, {
     ok: true,
-    total: await countUsers(),
-    users: (await listUsers()).map(publicUser),
+    total,
+    page,
+    size,
+    pages,
+    q,
+    users: (await listUsers({ limit: size, offset: (page - 1) * size, q })).map(publicUser),
   });
 }
 
@@ -3528,10 +3831,19 @@ async function handleAdminUserStatus(req, res, [id]) {
 async function handleAdminSites(req, res) {
   if (!(await requireAdmin(req, res))) return;
 
+  const url = new URL(req.url, 'http://internal');
+  const { size, q } = adminPageParams(url);
+  const total = await countAllSites(q);
+  const { page, pages } = clampAdminPage(url.searchParams.get('page'), total, size);
+
   sendJson(res, 200, {
     ok: true,
-    total: await countSites(),
-    sites: await listAllSites(),
+    total,
+    page,
+    size,
+    pages,
+    q,
+    sites: await listAllSites({ limit: size, offset: (page - 1) * size, q }),
   });
 }
 
@@ -3562,6 +3874,197 @@ async function handleAdminDeleteSite(req, res, [id]) {
   }
 
   sendJson(res, 200, { ok: true, id: Number(id) });
+}
+
+// ---------------------------------------------------------------- 后台：模型配置
+
+/** 模型 id 规则：小写字母开头，字母数字和 - . _，最长 64。会话表存的就是它。 */
+const MODEL_ID_RE = /^[a-z][a-z0-9._-]{0,63}$/;
+
+/** GET /api/admin/models：全部模型（含停用的）+ 加密能力状态。 */
+async function handleAdminModels(req, res) {
+  if (!(await requireAdmin(req, res))) return;
+
+  const models = await adminModelList();
+  // 顺带把「几个会话在用」带出来：管理员删之前心里有数
+  const withUsage = await Promise.all(
+    models.map(async (m) => ({ ...m, threadCount: await countThreadsUsingModel(m.id) })),
+  );
+
+  sendJson(res, 200, {
+    ok: true,
+    models: withUsage,
+    // 没配 MODEL_SECRET 时后台存不了 key，前端据此禁掉「保存」并给出提示
+    canEncrypt: canEncrypt(),
+    // 只支持这一种协议，前端下拉框就一个选项
+    apis: [{ id: 'openai-completions', label: 'OpenAI Chat Completions' }],
+  });
+}
+
+/**
+ * POST /api/admin/models：新建 / 更新一个模型。
+ *
+ * key 的处理有三态，很容易写错：
+ *   - 字段不传（undefined）→ 保持库里原有的 key 不动
+ *   - 传空字符串          → 清空 key
+ *   - 传非空字符串        → 重新加密后写入
+ * 这样后台编辑别的字段时不会因为没重填 key 就被抹掉。
+ */
+async function handleAdminModelSave(req, res) {
+  if (!(await requireAdmin(req, res))) return;
+
+  const url = new URL(req.url, 'http://internal');
+  const body = await readBody(req, res);
+  if (!body) return;
+
+  // 路径里带 id 就是编辑，否则从请求体取（新建）
+  const id = String(url.searchParams.get('id') ?? body.id ?? '').trim();
+  if (!MODEL_ID_RE.test(id)) {
+    sendJson(res, 400, {
+      ok: false,
+      message: '模型 ID 只能用小写字母开头，包含字母、数字和 - . _，最长 64 位',
+    });
+    return;
+  }
+
+  const label = String(body.label ?? '').trim().slice(0, 80);
+  if (!label) {
+    sendJson(res, 400, { ok: false, message: '显示名称不能为空' });
+    return;
+  }
+
+  const baseURL = String(body.baseURL ?? '').trim().slice(0, 500);
+  if (!baseURL) {
+    sendJson(res, 400, { ok: false, message: 'API 地址不能为空' });
+    return;
+  }
+  if (!/^https?:\/\//i.test(baseURL)) {
+    sendJson(res, 400, { ok: false, message: 'API 地址要以 http:// 或 https:// 开头' });
+    return;
+  }
+
+  const api = String(body.api ?? 'openai-completions').trim();
+  if (api !== 'openai-completions') {
+    sendJson(res, 400, { ok: false, message: '目前只支持 OpenAI Chat Completions 协议' });
+    return;
+  }
+
+  // 模型 id 不给就沿用配置 id（绝大多数情况两者相同）
+  const modelName = String(body.model ?? '').trim().slice(0, 120) || id;
+
+  // 传了非空 key 但服务端没有主密钥 → 提前拦住，别等到写库时才炸
+  const hasNewKey = typeof body.apiKey === 'string' && body.apiKey.trim() !== '';
+  if (hasNewKey && !canEncrypt()) {
+    sendJson(res, 400, {
+      ok: false,
+      message: '服务器没有配置 MODEL_SECRET，无法加密保存 API Key。请联系运维在环境变量里加一行再试。',
+      code: 'NO_SECRET',
+    });
+    return;
+  }
+
+  try {
+    await upsertModel({
+      id,
+      label,
+      hint: String(body.hint ?? '').trim().slice(0, 200),
+      provider: String(body.provider ?? '').trim().slice(0, 60),
+      baseURL,
+      api,
+      model: modelName,
+      // 只有显式传了字符串才动 key（三态见上方注释）
+      apiKey: typeof body.apiKey === 'string' ? body.apiKey.trim() : undefined,
+      supportsTools: body.supportsTools !== false,
+      supportsVision: body.supportsVision !== false,
+      reasoning: Boolean(body.reasoning),
+      contextWindow: Number(body.contextWindow) || 128_000,
+      maxOutput: Number(body.maxOutput) || 8_192,
+      enabled: body.enabled !== false,
+    });
+  } catch (err) {
+    if (err.code === 'NO_SECRET') {
+      sendJson(res, 400, { ok: false, message: err.message, code: 'NO_SECRET' });
+      return;
+    }
+    console.error('[admin-model-save]', err);
+    sendJson(res, 500, { ok: false, message: '保存失败了，稍后再试' });
+    return;
+  }
+
+  sendJson(res, 200, { ok: true, id });
+}
+
+/** PUT /api/admin/models/:id/enabled：启用 / 停用。 */
+async function handleAdminModelToggle(req, res, [id]) {
+  if (!(await requireAdmin(req, res))) return;
+
+  const body = await readBody(req, res);
+  if (!body) return;
+
+  const cfg = resolveModel(decodeURIComponent(id));
+  if (!cfg) {
+    sendJson(res, 404, { ok: false, message: '没有这个模型' });
+    return;
+  }
+
+  await upsertModel({ ...cfg, enabled: Boolean(body.enabled) });
+  sendJson(res, 200, { ok: true, id: cfg.id, enabled: Boolean(body.enabled) });
+}
+
+/** PUT /api/admin/models/:id/default：设为默认模型（全局唯一）。 */
+async function handleAdminModelSetDefault(req, res, [id]) {
+  if (!(await requireAdmin(req, res))) return;
+
+  const clean = decodeURIComponent(id);
+  if (!resolveModel(clean)) {
+    sendJson(res, 404, { ok: false, message: '没有这个模型' });
+    return;
+  }
+
+  await setDefaultModel(clean);
+  sendJson(res, 200, { ok: true, defaultModel: clean });
+}
+
+/** PUT /api/admin/models/:id/compact：设为压缩专用模型（全局唯一，null 表示跟随默认）。 */
+async function handleAdminModelSetCompact(req, res, [id]) {
+  if (!(await requireAdmin(req, res))) return;
+
+  const clean = decodeURIComponent(id);
+  if (clean && !resolveModel(clean)) {
+    sendJson(res, 404, { ok: false, message: '没有这个模型' });
+    return;
+  }
+
+  await setCompactModel(clean || null);
+  sendJson(res, 200, { ok: true, compactModel: compactModelId() });
+}
+
+/** DELETE /api/admin/models/:id：删掉一个模型。正在用它的会话会在下次发消息时报错。 */
+async function handleAdminModelDelete(req, res, [id]) {
+  if (!(await requireAdmin(req, res))) return;
+
+  const clean = decodeURIComponent(id);
+  const wasDefault = defaultModelId() === clean;
+  const usedBy = await countThreadsUsingModel(clean);
+
+  const changes = await deleteModel(clean);
+  if (changes === 0) {
+    sendJson(res, 404, { ok: false, message: '没有这个模型' });
+    return;
+  }
+
+  // 删掉的是默认模型：自动把默认位挪给剩下的第一个可用模型，
+  // 否则新会话会落到「没有默认模型」的状态，用户一进来就报错
+  let newDefault = null;
+  if (wasDefault) {
+    const next = allModels().find((m) => m.enabled && isModelReady(m.id)) ?? allModels().find((m) => m.enabled);
+    if (next) {
+      await setDefaultModel(next.id);
+      newDefault = next.id;
+    }
+  }
+
+  sendJson(res, 200, { ok: true, id: clean, usedBy, newDefault });
 }
 
 // ---------------------------------------------------------------- 首页轮播位
@@ -4057,6 +4560,14 @@ const ROUTES = [
   ['PUT', /^\/api\/admin\/banners\/(\d+)$/, handleAdminBannerUpdate],
   ['DELETE', /^\/api\/admin\/banners\/(\d+)$/, handleAdminBannerDelete],
 
+  // 后台：模型配置。id 里有 . 和 -，所以路径段用 [a-z0-9._-]+
+  ['GET', /^\/api\/admin\/models$/, handleAdminModels],
+  ['POST', /^\/api\/admin\/models$/, handleAdminModelSave],
+  ['PUT', /^\/api\/admin\/models\/([a-z0-9._-]+)\/enabled$/, handleAdminModelToggle],
+  ['PUT', /^\/api\/admin\/models\/([a-z0-9._-]+)\/default$/, handleAdminModelSetDefault],
+  ['PUT', /^\/api\/admin\/models\/([a-z0-9._-]+)\/compact$/, handleAdminModelSetCompact],
+  ['DELETE', /^\/api\/admin\/models\/([a-z0-9._-]+)$/, handleAdminModelDelete],
+
   // MCP：运行时用密钥，管理用登录态，两条路互不相交
   ['POST', /^\/mcp$/, handleMcpPost],
   ['POST', /^\/mcp\/([A-Za-z0-9_-]+)$/, handleMcpPostWithKey],
@@ -4168,37 +4679,88 @@ function shutdown(signal) {
 process.on('SIGINT', () => shutdown('SIGINT'));
 process.on('SIGTERM', () => shutdown('SIGTERM'));
 
+/**
+ * 兜底：别让一个漏网的异步异常把整个服务杀掉。
+ *
+ * 为什么必须有这道网：Node 15+ 的默认行为是 unhandledRejection **直接终止进程**。
+ * 而这个进程同时承载着所有用户、所有正在跑的 agent 任务，一次「某个 SDK 内部
+ * 把 promise 丢了」就足以让所有人的任务一起中断（真实发生过：agent 思考中
+ * 点「停止」，reasoning-fetch 的流里漏出一个 AbortError，服务端整个退出，
+ * 用户看到的就是「Server stopped」）。
+ *
+ * 策略：
+ *   - 只记录，不退出。漏掉的 rejection 绝大多数是「已经没人关心的收尾动作」，
+ *     让它自生自灭对在线服务更安全。
+ *   - 保留完整堆栈，方便定位到底是谁漏的（上面这条就是靠它找到的）。
+ */
+process.on('unhandledRejection', (reason) => {
+  const err = reason instanceof Error ? reason : new Error(String(reason));
+  console.error('[unhandledRejection] 已忽略，服务继续运行:', err.name, '-', err.message);
+  console.error(String(err.stack ?? '').split('\n').slice(1, 6).join('\n'));
+});
+
+/**
+ * uncaughtException 的处理要更保守：同步抛出的异常可能已经把状态搞坏，
+ * 继续跑有写坏数据的风险。这里**不直接退出**，但也只记录 ——
+ * 因为这些几乎都来自第三方库的回调，不是我们的主流程。
+ */
+process.on('uncaughtException', (err) => {
+  console.error('[uncaughtException] 已忽略，服务继续运行:', err?.name, '-', err?.message);
+  console.error(String(err?.stack ?? '').split('\n').slice(1, 6).join('\n'));
+});
+
 server.listen(PORT, HOST, async () => {
   try {
     const removed = await deleteExpiredSessions();
     if (removed > 0) console.log(`清理了 ${removed} 条过期会话`);
 
-    // 没传完就放弃的上传草稿：开机清一次，之后每天一次，
-    // 免得它们一直占着站点配额和账号存储额度
-    const prunedDrafts = await pruneDraftSites(DRAFT_TTL_HOURS);
-    if (prunedDrafts > 0) console.log(`清理了 ${prunedDrafts} 个过期上传草稿`);
-    setInterval(() => {
-      pruneDraftSites(DRAFT_TTL_HOURS)
-        .catch((err) => console.error('[draft] 清理上传草稿失败：', err?.message ?? err));
-    }, 24 * 3600_000).unref();
+    // 【2026-11 移除】这里原来有个 pruneDraftSites(24h)：按 updated_at 把
+    // status='draft' 的站点整行 DELETE，一天一次。
+    //
+    // 为什么删掉：它删的**不是**它以为的东西。
+    //   注释说「清理没传完就放弃的上传草稿」，但上传建站走 createSite() 不传 status，
+    //   默认是 'active'；唯一会建 'draft' 的是工作台的 POST /api/studio/drafts，
+    //   也就是用户在「新建对话」里真正在做的项目。
+    //   于是这条清理的实际效果是：**用户 24 小时没碰的草稿项目，连同它的
+    //   全部对话、agent_tasks、思维链记录一起被静默删除**。用户没设置过这个行为，
+    //   也找不到任何开关 —— 表现就是「之前聊过的思维链凭空消失」。
+    //
+    // 为什么不改成「只删空站点」：仍然会误删「建了但还没写内容」的真实草稿，
+    // 而且引入「什么算空」的判断本身就是新的误删风险。宁可让用户手动删。
+    //
+    // 配额这边是安全的：MAX_DRAFTS_PER_USER（默认 20，见 config.js）在
+    // createSite() 里卡着，草稿建到上限会明确报错让人先删，不会无限堆积。
 
     // agent 任务：上次进程被杀时残留的「跑着」任务要标成失败，
     // 否则前端轮询会一直转圈等一个永远不会结束的任务
     const reaped = await reapStaleTasks();
     if (reaped > 0) console.log(`回收了 ${reaped} 个中断的 agent 任务`);
+    // 任务记录不再按时间清理：它存着「执行过程」面板的数据（思考/工具/耗时），
+    // 要让过程随对话一起长期可见。这里只兜底清「会话已经不存在」的孤儿行。
     const prunedTasks = await pruneTasks();
-    if (prunedTasks > 0) console.log(`清理了 ${prunedTasks} 条过期 agent 任务`);
+    if (prunedTasks > 0) console.log(`清理了 ${prunedTasks} 条找不到会话的孤儿任务`);
     setInterval(() => {
-      pruneTasks().catch((err) => console.error('[agent] 清理任务失败：', err?.message ?? err));
+      pruneTasks().catch((err) => console.error('[agent] 清理孤儿任务失败：', err?.message ?? err));
     }, 6 * 3600_000).unref();
 
-    // 启动时把模型可用情况打出来，部署后一眼就能看出 key 配没配、本机模型起没起
-    const defaultModel = await pickUsableModel(AGENT_DEFAULT_MODEL);
-    if (defaultModel) {
-      const cfg = resolveModel(defaultModel);
-      console.log(`agent 默认模型：${cfg.label}（${cfg.model}）`);
+    // 模型配置在数据库里：先灌种子（只在空表时），再把注册表载进内存。
+    // 必须在这里、处理第一个请求之前完成，否则 resolveModel 会拿到空表。
+    const seeded = await seedModelsIfEmpty();
+    if (seeded > 0) console.log(`已写入 ${seeded} 个内置模型配置（后台可管理）`);
+    const modelCount = await loadModels();
+
+    // 启动时把模型情况打出来，部署后一眼就能看出配没配 key
+    const defaultModel = defaultModelId();
+    const defCfg = defaultModel ? resolveModel(defaultModel) : null;
+    if (defCfg) {
+      const keyNote = modelApiKey(defCfg) ? '' : ' ⚠ 没有 key，用之前要先在后台填';
+      console.log(`agent 默认模型：${defCfg.label}（${defCfg.model}）${keyNote}`);
+      console.log(`agent 模型库：共 ${modelCount} 个，其中 ${allModels().filter((m) => m.enabled).length} 个已启用`);
     } else {
-      console.log('agent 未启用：没找到可用的模型，请配置 LLM_API_KEY 后重启');
+      console.log(`agent 模型库：共 ${modelCount} 个，但没有设置默认模型`);
+    }
+    if (modelCount > 0 && !canEncrypt()) {
+      console.log('提示：没有配置 MODEL_SECRET，后台无法保存 API Key（只能读环境变量 LLM_API_KEY）');
     }
 
     const created = await ensureAdminAccount();
