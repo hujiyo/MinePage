@@ -261,7 +261,7 @@ node scripts/migrate-user-space.mjs             # 真跑（先备份！）
 | `MAX_COINS_PER_SITE` | `2` | 每人每站最多能投几枚 |
 | `QUOTA_COINS_PER_SLOT` | `5` | 换一份额外站点配额要几枚 |
 | `ADMIN_USERNAME` | `admin` | 管理员用户名 |
-| `ADMIN_PASSWORD` | `123` | 管理员密码，首次创建时生效 |
+| `ADMIN_PASSWORD` | 随机生成（启动日志打印一次） | 管理员密码，首次创建时生效；不配就随机生成一串，不会再用固定弱口令 |
 | `ADMIN_EMAIL` | `admin@minepage.local` | 管理员邮箱 |
 | `COOKIE_SECURE` | 关 | 设为 `1` 时 Cookie 带上 Secure |
 | `SMTP_HOST` 等 | 空 | 发信配置，见「跑起来」；不配置则验证码打印到控制台 |

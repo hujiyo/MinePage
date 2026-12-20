@@ -4776,7 +4776,7 @@ server.listen(PORT, HOST, async () => {
    密码     ${created.password}
    邮箱     ${created.email}
 
-   ! 这是开发用的默认密码，上线前必须改掉。
+   ${created.generated ? '! 密码是随机生成的，只在这里显示一次，请立刻保存并改掉。' : '! 密码来自 ADMIN_PASSWORD 环境变量。'}
    登录地址 http://${HOST}:${PORT}/login
 └──────────────────────────────────────────────┘`);
     }
