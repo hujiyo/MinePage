@@ -17,12 +17,18 @@
 //
 //   $env:SMOKE_LOGIN='b@smoke.local'; node scripts/mcp-smoke.mjs --ban-check b@smoke.local
 //
-// 登录身份默认 admin/123（种子管理员），可用 SMOKE_LOGIN / SMOKE_PASSWORD 覆盖；
-// 管理员身份用 ADMIN_LOGIN / ADMIN_PASSWORD 覆盖；服务地址用 BASE_URL 覆盖。
+// 登录身份：SMOKE_LOGIN / SMOKE_PASSWORD（必填，与服务端启动时的 ADMIN_PASSWORD 一致）；
+// 管理员身份：ADMIN_LOGIN / ADMIN_PASSWORD；服务地址：BASE_URL。
+// 提醒：仓库里已经没有 admin/123 这种默认种子口令，服务端没配 ADMIN_PASSWORD 时会随机生成并打印一次。
 
 const BASE = process.env.BASE_URL ?? 'http://127.0.0.1:3100';
 const LOGIN = process.env.SMOKE_LOGIN ?? 'admin';
-const PASSWORD = process.env.SMOKE_PASSWORD ?? '123';
+const PASSWORD = process.env.SMOKE_PASSWORD ?? process.env.ADMIN_PASSWORD ?? '';
+
+if (!PASSWORD) {
+  console.error('缺少登录口令：设 SMOKE_PASSWORD（或 ADMIN_PASSWORD），要和启动服务时的 ADMIN_PASSWORD 一致。');
+  process.exit(2);
+}
 
 const args = process.argv.slice(2);
 const isolationIndex = args.indexOf('--isolation');
@@ -68,7 +74,7 @@ async function adminApi(path, options = {}) {
   if (!adminCookie) {
     const session = await login(
       process.env.ADMIN_LOGIN ?? 'admin',
-      process.env.ADMIN_PASSWORD ?? '123',
+      process.env.ADMIN_PASSWORD ?? PASSWORD,
     );
     adminCookie = session.cookie;
   }
