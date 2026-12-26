@@ -109,1136 +109,1102 @@
 // 常态是 B 站式播放页：16:9 播放器 + 操作栏 + 简介 + 评论区 + 右侧作者栏。
 // 正文与右侧栏都不套卡片框，内容直接铺在白底上。
 // 点「全屏」后播放器铺满视口，顶栏贴边隐藏、底部吸附栏与评论抽屉才出现（旧观看形态）。
-document.body.classList.add('watch-page');
-MP.topbar();
+class ViewPage {
+  static SHEET_MIN_H = 58;
 
-const PARTS = location.pathname.replace(/^\/view\//, '').replace(/\/+$/, '').split('/');
-const OWNER = decodeURIComponent(PARTS[0] || '');
-const SITE_NAME = decodeURIComponent(PARTS[1] || '');
+  constructor() {
+    const parts = location.pathname.replace(/^\/view\//, '').replace(/\/+$/, '').split('/');
+    /** 路由里的用户名与站名。 */
+    this.owner = decodeURIComponent(parts[0] || '');
+    this.siteName = decodeURIComponent(parts[1] || '');
 
-/** 站点接口前缀与真实访问地址：站名只在作者名下唯一，两处都必须带用户名。 */
-const API = '/api/sites/' + encodeURIComponent(OWNER) + '/' + encodeURIComponent(SITE_NAME);
-const SITE_URL = '/qwq/' + encodeURIComponent(OWNER) + '/' + encodeURIComponent(SITE_NAME);
+    /** 站点接口前缀与真实访问地址：站名只在作者名下唯一，两处都必须带用户名。 */
+    this.api = '/api/sites/' + encodeURIComponent(this.owner) + '/' + encodeURIComponent(this.siteName);
+    this.siteUrl = '/qwq/' + encodeURIComponent(this.owner) + '/' + encodeURIComponent(this.siteName);
 
-const grid = document.getElementById('grid');
-const missing = document.getElementById('missing');
-const frame = document.getElementById('frame');
-const pload = document.getElementById('pload');
-const pFull = document.getElementById('pFull');
-const fsExit = document.getElementById('fsExit');
-const fsTopEdge = document.getElementById('fsTopEdge');
-const snapbar = document.getElementById('snapbar');
-const snapHandle = document.getElementById('snapHandle');
-const sheet = document.getElementById('sheet');
-const sheetGrip = document.getElementById('sheetGrip');
-const cHead = document.getElementById('cHead');
-const sHead = document.getElementById('sHead');
-const cForm = document.getElementById('cForm');
-const cList = document.getElementById('cList');
-const cEmpty = document.getElementById('cEmpty');
-const sfForm = document.getElementById('sfForm');
-const sheetList = document.getElementById('sheetList');
-const wTitle = document.getElementById('wTitle');
-const wMeta = document.getElementById('wMeta');
-const wact = document.getElementById('wact');
-const wright = document.getElementById('wright');
-const wdesc = document.getElementById('wdesc');
-const wabout = document.getElementById('wabout');
-const upMoreList = document.getElementById('upMoreList');
-const secUp = document.getElementById('secUp');
+    this.grid = document.getElementById('grid');
+    this.missing = document.getElementById('missing');
+    this.frame = document.getElementById('frame');
+    this.pload = document.getElementById('pload');
+    this.pReload = document.getElementById('pReload');
+    this.pOpen = document.getElementById('pOpen');
+    this.pFull = document.getElementById('pFull');
+    this.fsExit = document.getElementById('fsExit');
+    this.fsTopEdge = document.getElementById('fsTopEdge');
+    this.snapbar = document.getElementById('snapbar');
+    this.snapHandle = document.getElementById('snapHandle');
+    this.sheet = document.getElementById('sheet');
+    this.sheetGrip = document.getElementById('sheetGrip');
+    this.cHead = document.getElementById('cHead');
+    this.sHead = document.getElementById('sHead');
+    this.cForm = document.getElementById('cForm');
+    this.cList = document.getElementById('cList');
+    this.cEmpty = document.getElementById('cEmpty');
+    this.sfForm = document.getElementById('sfForm');
+    this.sheetList = document.getElementById('sheetList');
+    this.wTitle = document.getElementById('wTitle');
+    this.wMeta = document.getElementById('wMeta');
+    this.wact = document.getElementById('wact');
+    this.wright = document.getElementById('wright');
+    this.wdesc = document.getElementById('wdesc');
+    this.wabout = document.getElementById('wabout');
+    this.upMoreList = document.getElementById('upMoreList');
+    this.secUp = document.getElementById('secUp');
+    this.topbarEl = document.querySelector('.topbar');
 
-let site = null;          // { name, title, description, tag, tagLabel, status, author: {id,name,username} }
-let stats = { views: 0, likes: 0, favorites: 0, comments: 0, coins: 0, coined: 0, liked: false, favorited: false };
-let folder = null;        // 收藏所在的收藏夹名（未收藏为 null）
-let following = false;
-let comments = [];
-let me = null;
-let authorProfile = null; // 作者主页数据（粉丝数 / TA 的其他站点），拉不到就是 null
+    this.site = null;          // { name, title, description, tag, tagLabel, status, author: {id,name,username} }
+    this.stats = { views: 0, likes: 0, favorites: 0, comments: 0, coins: 0, coined: 0, liked: false, favorited: false };
+    this.folder = null;        // 收藏所在的收藏夹名（未收藏为 null）
+    this.following = false;
+    this.comments = [];
+    this.me = null;
+    this.authorProfile = null; // 作者主页数据（粉丝数 / TA 的其他站点），拉不到就是 null
 
-/* ---------------------------------------------------------------- 小工具 */
-
-function isFs() {
-  return document.body.classList.contains('view-fs');
-}
-
-/**
- * 生成操作栏按钮 / 链接。
- */
-function wbtn(ic, text, opt) {
-  const o = opt || {};
-  const el = document.createElement(o.href ? 'a' : 'button');
-  el.className = 'wbtn' + (o.on ? ' on' : '');
-  if (o.href) {
-    el.href = o.href;
-    if (o.newTab) { el.target = '_blank'; el.rel = 'noopener'; }
-  } else {
-    el.type = 'button';
+    this.slowTimer = null;     // iframe 慢加载提示计时器，load 或重新载入时清掉
+    this.snapKey = 'mp_snap_collapsed';
+    this.snapCollapsed = MP.readFlag(this.snapKey);
+    this.commentBtn = null;    // 底部栏「评论」按钮，发评论后同步文字与悬浮提示
+    this.scrollBeforeFs = 0;   // 进全屏前记下的滚动位置：全屏时正文收起、文档高度塌成 0，退出后浏览器会回到顶部
+    this.sheetOpened = false;
+    this.gripFrom = null;      // 评论抽屉拖拽起点；未在拖拽时为 null
   }
-  el.title = o.title || text;
-  el.innerHTML = MP.icon(ic) + '<span class="wnum">' + MP.esc(text) + '</span>';
-  if (o.click) el.addEventListener('click', o.click);
-  return el;
-}
 
-/** 需要登录的动作统一走这里：未登录先跳登录页。 */
-async function needLogin() {
-  if (me) return true;
-  MP.toast('登录后才能互动');
-  location.href = '/login?next=' + encodeURIComponent(location.pathname + location.search);
-  return false;
-}
+  /* ---------------------------------------------------------------- 启动 / 事件绑定 */
 
-/** 当前登录用户是不是这个页面的作者（作者不能给自己的页面投币）。 */
-function isOwnAuthor() {
-  return Boolean(me && site && site.author && me.id === site.author.id);
-}
+  init() {
+    document.body.classList.add('watch-page');
+    MP.topbar();
 
-/* ---------------------------------------------------------------- 播放器 */
+    this.frame.addEventListener('load', () => {
+      clearTimeout(this.slowTimer);
+      this.pload.classList.add('gone');
+      this.pload.classList.remove('slowShown');
+    });
 
-function renderFrame() {
-  document.title = (site.title || site.name) + ' · MinePage';
-  frame.src = SITE_URL + '/';
-  armSlowHint();
-}
+    this.pReload.innerHTML = MP.icon('refresh', null, 16);
+    this.pReload.title = '重新载入这个页面';
+    this.pReload.addEventListener('click', () => {
+      this.pload.classList.remove('gone');
+      this.pload.classList.remove('slowShown');
+      // 换一个查询串强制重新导航，避免同地址赋值在某些浏览器里不重新加载
+      this.frame.src = this.siteUrl + '/?r=' + Date.now();
+      this.armSlowHint();
+    });
 
-/** iframe 8 秒还没 load 就补一句「还在加载」，把纯黑等待变成有信息量的等待。 */
-let slowTimer = null;
-function armSlowHint() {
-  clearTimeout(slowTimer);
-  slowTimer = setTimeout(() => {
-    if (pload.classList.contains('gone')) return;
-    pload.classList.add('slowShown');
-  }, 8000);
-}
+    this.pOpen.innerHTML = MP.icon('external', null, 16);
+    this.pOpen.title = '在新窗口打开';
+    this.pOpen.href = this.siteUrl + '/';
 
-frame.addEventListener('load', () => {
-  clearTimeout(slowTimer);
-  pload.classList.add('gone');
-  pload.classList.remove('slowShown');
-});
+    this.pFull.addEventListener('click', () => this.setFs(true));
+    this.fsExit.addEventListener('click', () => this.setFs(false));
 
-document.getElementById('pReload').innerHTML = MP.icon('refresh', null, 16);
-document.getElementById('pReload').title = '重新载入这个页面';
-document.getElementById('pReload').addEventListener('click', () => {
-  pload.classList.remove('gone');
-  pload.classList.remove('slowShown');
-  // 换一个查询串强制重新导航，避免同地址赋值在某些浏览器里不重新加载
-  frame.src = SITE_URL + '/?r=' + Date.now();
-  armSlowHint();
-});
-
-document.getElementById('pOpen').innerHTML = MP.icon('external', null, 16);
-document.getElementById('pOpen').title = '在新窗口打开';
-document.getElementById('pOpen').href = SITE_URL + '/';
-
-/** 同步「全屏 / 退出全屏」两处按钮的样子。 */
-function renderFullButtons() {
-  const fs = isFs();
-  pFull.innerHTML = MP.icon(fs ? 'contract' : 'expand', null, 16);
-  pFull.title = fs ? '退出全屏（Esc）' : '全屏观看';
-  fsExit.innerHTML = MP.icon('contract', null, 16);
-}
-
-/* ---------------------------------------------------------------- 标题 / 操作栏 */
-
-function renderHead() {
-  const a = site.author;
-  wTitle.textContent = site.title || site.name;
-  wMeta.textContent = '';
-  wMeta.appendChild(buildMetaItem(MP.icon('view') + MP.fmtNum(stats.views) + ' 次浏览'));
-  const path = document.createElement('span');
-  path.innerHTML = MP.icon('folder');
-  const link = document.createElement('a');
-  link.href = SITE_URL + '/';
-  link.target = '_blank';
-  link.rel = 'noopener';
-  link.textContent = '/qwq/' + a.username + '/' + site.name;
-  path.appendChild(link);
-  wMeta.appendChild(path);
-}
-
-/** 往头部的元信息行塞一项（纯文本，已转义）。 */
-function buildMetaItem(html) {
-  const span = document.createElement('span');
-  span.innerHTML = html;
-  return span;
-}
-
-async function toggleLike() {
-  if (!(await needLogin())) return;
-  try {
-    const data = await MP.api(API + '/like', { method: stats.liked ? 'DELETE' : 'POST' });
-    stats.liked = data.liked;
-    stats.likes = data.likes;
-    renderActions();
-    renderBar();
-    renderAbout();
-  } catch (err) { MP.toast(err.message); }
-}
-
-function sharePage() {
-  const url = location.href;
-  if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(url).then(
-      () => MP.toast('链接已复制，去分享给朋友吧'),
-      () => MP.toast(url),
-    );
-  } else {
-    MP.toast(url);
-  }
-}
-
-/** 常态操作栏：点赞 / 投币 / 收藏 / 分享，右键组是打开原站与全屏。 */
-function renderActions() {
-  if (!site) return;
-  wact.textContent = '';
-  wact.appendChild(wbtn('like', '点赞 ' + MP.fmtNum(stats.likes), {
-    on: stats.liked,
-    title: stats.liked ? '取消点赞' : '点赞这个页面',
-    click: toggleLike,
-  }));
-  wact.appendChild(wbtn('coin', '投币 ' + MP.fmtNum(stats.coins), {
-    on: stats.coined > 0,
-    // 已经投满就说明原因，别让人点进去才发现不能再投
-    title: isOwnAuthor()
-      ? '不能给自己的页面投币'
-      : (stats.coined >= (stats.coinLimit ?? 2)
-        ? '你已经给这个页面投满了'
-        : '投币支持这个页面（' + (stats.coined || 0) + ' / ' + (stats.coinLimit ?? 2) + '）'),
-    click: openCoinPicker,
-  }));
-  wact.appendChild(wbtn('fav', '收藏 ' + MP.fmtNum(stats.favorites), {
-    on: stats.favorited,
-    title: stats.favorited ? '已收藏到「' + folder + '」，点击可换收藏夹' : '收藏到指定收藏夹',
-    click: toggleFavorite,
-  }));
-  wact.appendChild(wbtn('share', '分享', { title: '复制这个页面的链接', click: sharePage }));
-
-  wright.textContent = '';
-  wright.appendChild(wbtn('external', '打开原站', {
-    href: SITE_URL + '/',
-    newTab: true,
-    title: '在新窗口打开这个页面（不带平台外壳）',
-  }));
-  wright.appendChild(wbtn('expand', '全屏', { title: '全屏观看（Esc 退出）', click: () => setFs(true) }));
-}
-
-/* ---------------------------------------------------------------- 关注 / 简介 */
-
-async function toggleFollow() {
-  if (!(await needLogin())) return;
-  const a = site.author;
-  try {
-    const data = await MP.api('/api/users/' + a.id + '/follow', { method: following ? 'DELETE' : 'POST' });
-    following = data.following;
-    if (authorProfile) authorProfile.stats.followers = data.followers;
-    renderAbout();
-    renderBar();
-    MP.toast(following ? '已关注 ' + a.name : '已取消关注');
-  } catch (err) { MP.toast(err.message); }
-}
-
-function renderDesc() {
-  wdesc.textContent = '';
-
-  const line = document.createElement('div');
-  line.className = 'tagline';
-  if (site.tagLabel) {
-    const tag = document.createElement('span');
-    tag.className = 'badge tag';
-    tag.textContent = site.tagLabel;
-    line.appendChild(tag);
-  }
-  if (site.status !== 'active') {
-    const off = document.createElement('span');
-    off.className = 'badge bad';
-    off.textContent = '已下线';
-    line.appendChild(off);
-  }
-  const path = document.createElement('span');
-  path.className = 'sandboxNote';
-  path.innerHTML = MP.icon('shield', null, 14) + '<span>沙箱内运行，碰不到平台登录态</span>';
-  line.appendChild(path);
-  wdesc.appendChild(line);
-
-  const txt = document.createElement('div');
-  txt.className = 'txt' + (site.description ? '' : ' empty-txt');
-  txt.textContent = site.description || '作者还没有写简介。';
-  wdesc.appendChild(txt);
-}
-
-/* ---------------------------------------------------------------- 投币 */
-
-/**
- * 投币 —— 和点赞不同，这是不可撤回的一次性事件（没有取消接口）。
- * 弹层给 1 枚 / 2 枚两个选项，上限由服务端再判一次（每人每站 2 枚、余额要够）。
- *
- * 契约：`POST /api/sites/:用户名/:站名/coin` body `{count}` →
- *       `{ok, coins, myCoins, balance}`。
- */
-async function openCoinPicker() {
-  if (!(await needLogin())) return;
-  if (isOwnAuthor()) {
-    MP.toast('不能给自己的页面投币');
-    return;
-  }
-  const limit = stats.coinLimit ?? 2;
-  // 余额可能在上一次投币/兑换后变了，弹层打开前重新拉一次（/api/me 顺带发当天签到币）
-  if (!me.coins) {
-    try {
-      const data = await MP.api('/api/me');
-      if (data.user) me.coins = data.user.coins ?? 0;
-    } catch { /* 拉不到就用旧值，弹层里会显示 0 */ }
-  }
-  const remaining = Math.max(0, limit - stats.coined);
-  const myCoins = me ? (me.coins ?? 0) : 0;
-
-  const mask = document.createElement('div');
-  mask.className = 'modal-mask';
-  mask.innerHTML = '<div class="modal" role="dialog" aria-modal="true" aria-labelledby="coinTitle">'
-    + '<button class="modal-x" type="button" aria-label="关闭">×</button>'
-    + '<h2 class="modal-title" id="coinTitle">投币支持一下</h2>'
-    + '<div class="coinInfo"></div>'
-    + '<div class="coinPick"></div>'
-    + '</div>';
-  const modal = mask.querySelector('.modal');
-  const info = mask.querySelector('.coinInfo');
-  const pick = mask.querySelector('.coinPick');
-
-  const close = () => {
-    document.removeEventListener('keydown', onKey);
-    mask.remove();
-  };
-  const onKey = (e) => { if (e.key === 'Escape') close(); };
-
-  // 余额与剩余额度：投不出去的原因就说清楚，别让人点一个没反应的按钮
-  const lines = ['你还有 <b>' + MP.fmtNum(myCoins) + '</b> 枚硬币'];
-  if (stats.coined > 0) lines.push('这个页面你已经投过 ' + stats.coined + ' 枚');
-  if (remaining <= 0) lines.push('每人每个页面最多 ' + limit + ' 枚，你已经投满了');
-  else if (myCoins <= 0) lines.push('硬币不够了，明天再来签到可以领');
-  info.innerHTML = lines.map((s) => '<div>' + s + '</div>').join('');
-
-  const disabled = remaining <= 0 || myCoins <= 0;
-  const choices = [1, 2].filter((n) => n <= limit).map((n) => {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'mbtn' + (n === 1 ? '' : ' ghost');
-    btn.textContent = '投 ' + n + ' 枚';
-    btn.disabled = disabled || n > remaining || n > myCoins;
-    if (!btn.disabled) btn.addEventListener('click', () => giveCoins(n));
-    return btn;
-  });
-  choices.forEach((b) => pick.appendChild(b));
-
-  async function giveCoins(count) {
-    try {
-      const data = await MP.api(API + '/coin', { method: 'POST', body: { count } });
-      stats.coins = data.coins;
-      stats.coined = data.myCoins;
-      if (me) me.coins = data.balance;
-      renderActions();
-      renderBar();
-      renderAbout();
-      close();
-      MP.toast('投了 ' + count + ' 枚，谢谢你的支持');
-    } catch (err) {
-      MP.toast(err.message);
-      close();
+    // 顶到屏幕最上沿才滑出平台顶栏，移开就收回去；搜索 / 用户下拉展开时不收，否则没法用
+    this.fsTopEdge.addEventListener('mouseenter', () => document.body.classList.add('fs-top'));
+    if (this.topbarEl) {
+      this.topbarEl.addEventListener('mouseenter', () => document.body.classList.add('fs-top'));
+      this.topbarEl.addEventListener('mouseleave', () => {
+        if (!this.isFs()) return;
+        setTimeout(() => {
+          if (!this.topbarEl.matches(':hover') && document.querySelector('.tsearch.open') === null
+            && document.querySelector('.tuser.open') === null) {
+            document.body.classList.remove('fs-top');
+          }
+        }, 220);
+      });
     }
+
+    this.snapHandle.innerHTML = MP.icon('triUp', null, 14);
+    this.snapHandle.addEventListener('click', () => {
+      this.snapCollapsed = false;
+      MP.writeFlag(this.snapKey, false);
+      this.applySnap();
+    });
+
+    document.getElementById('sheetClose').addEventListener('click', () => this.closeSheet());
+
+    // 拖拽上沿调高：最小约等于底栏高度（只露面板头部），最大铺满整屏
+    this.sheetGrip.addEventListener('pointerdown', (e) => {
+      this.gripFrom = { y: e.clientY, h: this.sheet.getBoundingClientRect().height };
+      this.sheet.classList.add('dragging');
+      this.sheetGrip.setPointerCapture(e.pointerId);
+      e.preventDefault();
+    });
+
+    this.sheetGrip.addEventListener('pointermove', (e) => {
+      if (!this.gripFrom) return;
+      this.setSheetHeight(this.gripFrom.h + (this.gripFrom.y - e.clientY));
+    });
+
+    ['pointerup', 'pointercancel'].forEach((type) => {
+      this.sheetGrip.addEventListener(type, (e) => {
+        if (!this.gripFrom) return;
+        this.gripFrom = null;
+        this.sheet.classList.remove('dragging');
+        if (this.sheetGrip.hasPointerCapture(e.pointerId)) this.sheetGrip.releasePointerCapture(e.pointerId);
+      });
+    });
+
+    // 窗口变小时把面板压回视口内
+    window.addEventListener('resize', () => {
+      if (this.sheet.style.height) this.setSheetHeight(parseFloat(this.sheet.style.height));
+    });
+
+    // Esc：先收评论抽屉，再退全屏
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      if (this.sheetOpened) { this.closeSheet(); return; }
+      if (this.isFs()) this.setFs(false);
+    });
+
+    this.cForm.addEventListener('submit', (e) => this.submitForm(this.cForm, e));
+    this.sfForm.addEventListener('submit', (e) => this.submitForm(this.sfForm, e));
+
+    this.start();
   }
 
-  modal.querySelector('.modal-x').addEventListener('click', close);
-  mask.addEventListener('mousedown', (e) => { if (e.target === mask) close(); });
-  document.addEventListener('keydown', onKey);
-  document.body.appendChild(mask);
-}
+  async start() {
+    this.me = await MP.me();
+    this.syncComposer();
 
-/* ---------------------------------------------------------------- 收藏 */
-
-/**
- * 收藏 —— 先弹收藏夹选择器，点哪个夹子就收进哪个；已收藏时再选一次等于换夹。
- * 选择器里还能新建收藏夹和取消收藏。
- *
- * 契约：`POST /api/sites/:name/favorite` body `{folder}` → `{ok, favorited, folder, favorites}`；
- *      `DELETE` 同路径 → `{ok, favorited: false, favorites}`。
- */
-async function toggleFavorite() {
-  if (!(await needLogin())) return;
-  let folders;
-  try {
-    const data = await MP.api('/api/favorite-folders');
-    folders = data.folders || [];
-  } catch (err) {
-    MP.toast(err.message);
-    return;
-  }
-  openFavPicker(folders);
-}
-
-/** 打开收藏夹选择弹窗。folders 是 [{name, count}]。 */
-function openFavPicker(folders) {
-  const mask = document.createElement('div');
-  mask.className = 'modal-mask';
-  mask.innerHTML = '<div class="modal" role="dialog" aria-modal="true" aria-labelledby="favTitle">'
-    + '<button class="modal-x" type="button" aria-label="关闭">×</button>'
-    + '<h2 class="modal-title" id="favTitle">收藏到…</h2>'
-    + '<div class="folderPick"></div>'
-    + '<div class="folderNew">'
-    +   '<input type="text" maxlength="50" autocomplete="off" placeholder="新建收藏夹，例如：设计灵感">'
-    +   '<button class="mbtn ghost" type="button" data-create>新建</button>'
-    + '</div>'
-    + '<button class="mbtn ghost" type="button" data-unfav>取消收藏</button>'
-    + '</div>';
-
-  const modal = mask.querySelector('.modal');
-  const list = mask.querySelector('.folderPick');
-  const input = mask.querySelector('input');
-  const unfavBtn = mask.querySelector('[data-unfav]');
-  unfavBtn.hidden = !stats.favorited;
-
-  const close = () => {
-    document.removeEventListener('keydown', onKey);
-    mask.remove();
-  };
-  const onKey = (e) => { if (e.key === 'Escape') close(); };
-
-  const renderList = () => {
-    list.textContent = '';
-    if (!folders.length) {
-      list.innerHTML = '<div class="empty">还没有收藏夹，先在下面新建一个</div>';
+    try {
+      const data = await MP.api(this.api + '/stats');
+      this.site = data.site;
+      this.stats = data.stats;
+      this.folder = this.stats.folder || null;
+    } catch (err) {
+      this.missing.hidden = false;
       return;
     }
-    folders.forEach((f) => {
+
+    this.grid.hidden = false;
+
+    // 作者主页：粉丝数、TA 的其他页面（拉不到就只少这两块，不影响观看）
+    MP.api('/api/u/' + encodeURIComponent(this.owner) + '/profile')
+      .then((data) => {
+        this.authorProfile = data;
+        if (this.me && this.me.id !== this.site.author.id) this.following = data.isFollowing;
+        this.renderAbout();
+        this.renderUpMore();
+      })
+      .catch(() => { /* 作者主页接口失败时侧栏只保留「关于这个站点」的作者部分 */ });
+
+    // 关注状态：登录后才查得到
+    if (this.me && this.me.id !== this.site.author.id) {
+      try {
+        const social = await MP.api('/api/users/' + this.site.author.id + '/social');
+        this.following = social.isFollowing;
+      } catch { /* 查不到就当没关注 */ }
+    }
+
+    // 进观看页记录一条浏览历史（未登录时服务端会回 401，忽略即可）
+    if (this.me) {
+      MP.api('/api/history', { method: 'POST', body: { username: this.owner, site: this.siteName } })
+        .catch(() => { /* 历史记录失败不影响观看 */ });
+    }
+
+    this.renderHead();
+    this.renderActions();
+    this.renderDesc();
+    this.renderAbout();
+    this.renderFullButtons();
+    this.renderFrame();
+    this.renderBar();
+
+    // 评论列表
+    try {
+      const data = await MP.api(this.api + '/comments');
+      this.comments = data.comments;
+      this.renderComments();
+    } catch (err) {
+      this.cEmpty.hidden = false;
+      this.cEmpty.textContent = err.message;
+    }
+  }
+
+  /* ---------------------------------------------------------------- 小工具 */
+
+  isFs() {
+    return document.body.classList.contains('view-fs');
+  }
+
+  /**
+   * 生成操作栏按钮 / 链接。
+   */
+  wbtn(ic, text, opt) {
+    const o = opt || {};
+    const el = document.createElement(o.href ? 'a' : 'button');
+    el.className = 'wbtn' + (o.on ? ' on' : '');
+    if (o.href) {
+      el.href = o.href;
+      if (o.newTab) { el.target = '_blank'; el.rel = 'noopener'; }
+    } else {
+      el.type = 'button';
+    }
+    el.title = o.title || text;
+    el.innerHTML = MP.icon(ic) + '<span class="wnum">' + MP.esc(text) + '</span>';
+    if (o.click) el.addEventListener('click', o.click);
+    return el;
+  }
+
+  /** 需要登录的动作统一走这里：未登录先跳登录页。 */
+  async needLogin() {
+    if (this.me) return true;
+    MP.toast('登录后才能互动');
+    location.href = '/login?next=' + encodeURIComponent(location.pathname + location.search);
+    return false;
+  }
+
+  /** 当前登录用户是不是这个页面的作者（作者不能给自己的页面投币）。 */
+  isOwnAuthor() {
+    return Boolean(this.me && this.site && this.site.author && this.me.id === this.site.author.id);
+  }
+
+  /* ---------------------------------------------------------------- 播放器 */
+
+  renderFrame() {
+    document.title = (this.site.title || this.site.name) + ' · MinePage';
+    this.frame.src = this.siteUrl + '/';
+    this.armSlowHint();
+  }
+
+  /** iframe 8 秒还没 load 就补一句「还在加载」，把纯黑等待变成有信息量的等待。 */
+  armSlowHint() {
+    clearTimeout(this.slowTimer);
+    this.slowTimer = setTimeout(() => {
+      if (this.pload.classList.contains('gone')) return;
+      this.pload.classList.add('slowShown');
+    }, 8000);
+  }
+
+  /** 同步「全屏 / 退出全屏」两处按钮的样子。 */
+  renderFullButtons() {
+    const fs = this.isFs();
+    this.pFull.innerHTML = MP.icon(fs ? 'contract' : 'expand', null, 16);
+    this.pFull.title = fs ? '退出全屏（Esc）' : '全屏观看';
+    this.fsExit.innerHTML = MP.icon('contract', null, 16);
+  }
+
+  /* ---------------------------------------------------------------- 标题 / 操作栏 */
+
+  renderHead() {
+    const a = this.site.author;
+    this.wTitle.textContent = this.site.title || this.site.name;
+    this.wMeta.textContent = '';
+    this.wMeta.appendChild(this.buildMetaItem(MP.icon('view') + MP.fmtNum(this.stats.views) + ' 次浏览'));
+    const path = document.createElement('span');
+    path.innerHTML = MP.icon('folder');
+    const link = document.createElement('a');
+    link.href = this.siteUrl + '/';
+    link.target = '_blank';
+    link.rel = 'noopener';
+    link.textContent = '/qwq/' + a.username + '/' + this.site.name;
+    path.appendChild(link);
+    this.wMeta.appendChild(path);
+  }
+
+  /** 往头部的元信息行塞一项（纯文本，已转义）。 */
+  buildMetaItem(html) {
+    const span = document.createElement('span');
+    span.innerHTML = html;
+    return span;
+  }
+
+  async toggleLike() {
+    if (!(await this.needLogin())) return;
+    try {
+      const data = await MP.api(this.api + '/like', { method: this.stats.liked ? 'DELETE' : 'POST' });
+      this.stats.liked = data.liked;
+      this.stats.likes = data.likes;
+      this.renderActions();
+      this.renderBar();
+      this.renderAbout();
+    } catch (err) { MP.toast(err.message); }
+  }
+
+  sharePage() {
+    const url = location.href;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(url).then(
+        () => MP.toast('链接已复制，去分享给朋友吧'),
+        () => MP.toast(url),
+      );
+    } else {
+      MP.toast(url);
+    }
+  }
+
+  /** 常态操作栏：点赞 / 投币 / 收藏 / 分享，右键组是打开原站与全屏。 */
+  renderActions() {
+    if (!this.site) return;
+    this.wact.textContent = '';
+    this.wact.appendChild(this.wbtn('like', '点赞 ' + MP.fmtNum(this.stats.likes), {
+      on: this.stats.liked,
+      title: this.stats.liked ? '取消点赞' : '点赞这个页面',
+      click: () => this.toggleLike(),
+    }));
+    this.wact.appendChild(this.wbtn('coin', '投币 ' + MP.fmtNum(this.stats.coins), {
+      on: this.stats.coined > 0,
+      // 已经投满就说明原因，别让人点进去才发现不能再投
+      title: this.isOwnAuthor()
+        ? '不能给自己的页面投币'
+        : (this.stats.coined >= (this.stats.coinLimit ?? 2)
+          ? '你已经给这个页面投满了'
+          : '投币支持这个页面（' + (this.stats.coined || 0) + ' / ' + (this.stats.coinLimit ?? 2) + '）'),
+      click: () => this.openCoinPicker(),
+    }));
+    this.wact.appendChild(this.wbtn('fav', '收藏 ' + MP.fmtNum(this.stats.favorites), {
+      on: this.stats.favorited,
+      title: this.stats.favorited ? '已收藏到「' + this.folder + '」，点击可换收藏夹' : '收藏到指定收藏夹',
+      click: () => this.toggleFavorite(),
+    }));
+    this.wact.appendChild(this.wbtn('share', '分享', { title: '复制这个页面的链接', click: () => this.sharePage() }));
+
+    this.wright.textContent = '';
+    this.wright.appendChild(this.wbtn('external', '打开原站', {
+      href: this.siteUrl + '/',
+      newTab: true,
+      title: '在新窗口打开这个页面（不带平台外壳）',
+    }));
+    this.wright.appendChild(this.wbtn('expand', '全屏', { title: '全屏观看（Esc 退出）', click: () => this.setFs(true) }));
+  }
+
+  /* ---------------------------------------------------------------- 关注 / 简介 */
+
+  async toggleFollow() {
+    if (!(await this.needLogin())) return;
+    const a = this.site.author;
+    try {
+      const data = await MP.api('/api/users/' + a.id + '/follow', { method: this.following ? 'DELETE' : 'POST' });
+      this.following = data.following;
+      if (this.authorProfile) this.authorProfile.stats.followers = data.followers;
+      this.renderAbout();
+      this.renderBar();
+      MP.toast(this.following ? '已关注 ' + a.name : '已取消关注');
+    } catch (err) { MP.toast(err.message); }
+  }
+
+  renderDesc() {
+    this.wdesc.textContent = '';
+
+    const line = document.createElement('div');
+    line.className = 'tagline';
+    if (this.site.tagLabel) {
+      const tag = document.createElement('span');
+      tag.className = 'badge tag';
+      tag.textContent = this.site.tagLabel;
+      line.appendChild(tag);
+    }
+    if (this.site.status !== 'active') {
+      const off = document.createElement('span');
+      off.className = 'badge bad';
+      off.textContent = '已下线';
+      line.appendChild(off);
+    }
+    const path = document.createElement('span');
+    path.className = 'sandboxNote';
+    path.innerHTML = MP.icon('shield', null, 14) + '<span>沙箱内运行，碰不到平台登录态</span>';
+    line.appendChild(path);
+    this.wdesc.appendChild(line);
+
+    const txt = document.createElement('div');
+    txt.className = 'txt' + (this.site.description ? '' : ' empty-txt');
+    txt.textContent = this.site.description || '作者还没有写简介。';
+    this.wdesc.appendChild(txt);
+  }
+
+  /* ---------------------------------------------------------------- 投币 */
+
+  /**
+   * 投币 —— 和点赞不同，这是不可撤回的一次性事件（没有取消接口）。
+   * 弹层给 1 枚 / 2 枚两个选项，上限由服务端再判一次（每人每站 2 枚、余额要够）。
+   *
+   * 契约：`POST /api/sites/:用户名/:站名/coin` body `{count}` →
+   *       `{ok, coins, myCoins, balance}`。
+   */
+  async openCoinPicker() {
+    if (!(await this.needLogin())) return;
+    if (this.isOwnAuthor()) {
+      MP.toast('不能给自己的页面投币');
+      return;
+    }
+    const limit = this.stats.coinLimit ?? 2;
+    // 余额可能在上一次投币/兑换后变了，弹层打开前重新拉一次（/api/me 顺带发当天签到币）
+    if (!this.me.coins) {
+      try {
+        const data = await MP.api('/api/me');
+        if (data.user) this.me.coins = data.user.coins ?? 0;
+      } catch { /* 拉不到就用旧值，弹层里会显示 0 */ }
+    }
+    const remaining = Math.max(0, limit - this.stats.coined);
+    const myCoins = this.me ? (this.me.coins ?? 0) : 0;
+
+    const mask = document.createElement('div');
+    mask.className = 'modal-mask';
+    mask.innerHTML = '<div class="modal" role="dialog" aria-modal="true" aria-labelledby="coinTitle">'
+      + '<button class="modal-x" type="button" aria-label="关闭">×</button>'
+      + '<h2 class="modal-title" id="coinTitle">投币支持一下</h2>'
+      + '<div class="coinInfo"></div>'
+      + '<div class="coinPick"></div>'
+      + '</div>';
+    const modal = mask.querySelector('.modal');
+    const info = mask.querySelector('.coinInfo');
+    const pick = mask.querySelector('.coinPick');
+
+    const close = () => {
+      document.removeEventListener('keydown', onKey);
+      mask.remove();
+    };
+    const onKey = (e) => { if (e.key === 'Escape') close(); };
+
+    // 余额与剩余额度：投不出去的原因就说清楚，别让人点一个没反应的按钮
+    const lines = ['你还有 <b>' + MP.fmtNum(myCoins) + '</b> 枚硬币'];
+    if (this.stats.coined > 0) lines.push('这个页面你已经投过 ' + this.stats.coined + ' 枚');
+    if (remaining <= 0) lines.push('每人每个页面最多 ' + limit + ' 枚，你已经投满了');
+    else if (myCoins <= 0) lines.push('硬币不够了，明天再来签到可以领');
+    info.innerHTML = lines.map((s) => '<div>' + s + '</div>').join('');
+
+    const disabled = remaining <= 0 || myCoins <= 0;
+    const choices = [1, 2].filter((n) => n <= limit).map((n) => {
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = 'fp' + (stats.favorited && f.name === folder ? ' on' : '');
-      btn.innerHTML = '<span>' + MP.esc(f.name) + '</span>'
-        + '<span class="ct">' + MP.fmtNum(f.count || 0) + ' 个</span>';
-      btn.addEventListener('click', () => saveToFolder(f.name));
-      list.appendChild(btn);
+      btn.className = 'mbtn' + (n === 1 ? '' : ' ghost');
+      btn.textContent = '投 ' + n + ' 枚';
+      btn.disabled = disabled || n > remaining || n > myCoins;
+      if (!btn.disabled) btn.addEventListener('click', () => giveCoins(n));
+      return btn;
     });
-  };
+    choices.forEach((b) => pick.appendChild(b));
 
-  /** 互动状态变化：常态操作栏、侧栏数字和全屏吸附栏都要跟着变。 */
-  const refresh = () => {
-    renderActions();
-    renderBar();
-    renderAbout();
-  };
+    const giveCoins = async (count) => {
+      try {
+        const data = await MP.api(this.api + '/coin', { method: 'POST', body: { count } });
+        this.stats.coins = data.coins;
+        this.stats.coined = data.myCoins;
+        if (this.me) this.me.coins = data.balance;
+        this.renderActions();
+        this.renderBar();
+        this.renderAbout();
+        close();
+        MP.toast('投了 ' + count + ' 枚，谢谢你的支持');
+      } catch (err) {
+        MP.toast(err.message);
+        close();
+      }
+    };
 
-  /** 收藏 / 换夹，成功后关弹窗。 */
-  async function saveToFolder(name) {
-    try {
-      const data = await MP.api(API + '/favorite', { method: 'POST', body: { folder: name } });
-      stats.favorited = data.favorited;
-      folder = data.folder || name;
-      stats.favorites = data.favorites;
-      refresh();
-      close();
-      MP.toast('已收藏到「' + folder + '」');
-    } catch (err) {
-      MP.toast(err.message);
-    }
+    modal.querySelector('.modal-x').addEventListener('click', close);
+    mask.addEventListener('mousedown', (e) => { if (e.target === mask) close(); });
+    document.addEventListener('keydown', onKey);
+    document.body.appendChild(mask);
   }
 
-  /** 取消收藏（按钮只在已收藏时出现）。 */
-  async function unfavorite() {
+  /* ---------------------------------------------------------------- 收藏 */
+
+  /**
+   * 收藏 —— 先弹收藏夹选择器，点哪个夹子就收进哪个；已收藏时再选一次等于换夹。
+   * 选择器里还能新建收藏夹和取消收藏。
+   *
+   * 契约：`POST /api/sites/:name/favorite` body `{folder}` → `{ok, favorited, folder, favorites}`；
+   *      `DELETE` 同路径 → `{ok, favorited: false, favorites}`。
+   */
+  async toggleFavorite() {
+    if (!(await this.needLogin())) return;
+    let folders;
     try {
-      const data = await MP.api(API + '/favorite', { method: 'DELETE' });
-      stats.favorited = data.favorited;
-      folder = null;
-      stats.favorites = data.favorites;
-      refresh();
-      close();
-      MP.toast('已取消收藏');
+      const data = await MP.api('/api/favorite-folders');
+      folders = data.folders || [];
     } catch (err) {
       MP.toast(err.message);
-    }
-  }
-
-  /** 新建收藏夹并直接收进去。 */
-  async function createAndSave() {
-    const name = input.value.trim();
-    if (!name) {
-      MP.toast('收藏夹名字不能为空');
-      input.focus();
       return;
     }
-    try {
-      const data = await MP.api('/api/favorite-folders', { method: 'POST', body: { name } });
-      folders = data.folders || folders;
-      await saveToFolder(data.name);
-    } catch (err) {
-      MP.toast(err.message);
-    }
+    this.openFavPicker(folders);
   }
 
-  modal.querySelector('.modal-x').addEventListener('click', close);
-  mask.addEventListener('mousedown', (e) => { if (e.target === mask) close(); });
-  modal.querySelector('[data-create]').addEventListener('click', createAndSave);
-  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') createAndSave(); });
-  unfavBtn.addEventListener('click', unfavorite);
-  document.addEventListener('keydown', onKey);
+  /** 打开收藏夹选择弹窗。folders 是 [{name, count}]。 */
+  openFavPicker(folders) {
+    const mask = document.createElement('div');
+    mask.className = 'modal-mask';
+    mask.innerHTML = '<div class="modal" role="dialog" aria-modal="true" aria-labelledby="favTitle">'
+      + '<button class="modal-x" type="button" aria-label="关闭">×</button>'
+      + '<h2 class="modal-title" id="favTitle">收藏到…</h2>'
+      + '<div class="folderPick"></div>'
+      + '<div class="folderNew">'
+      +   '<input type="text" maxlength="50" autocomplete="off" placeholder="新建收藏夹，例如：设计灵感">'
+      +   '<button class="mbtn ghost" type="button" data-create>新建</button>'
+      + '</div>'
+      + '<button class="mbtn ghost" type="button" data-unfav>取消收藏</button>'
+      + '</div>';
 
-  renderList();
-  document.body.appendChild(mask);
-  if (!stats.favorited) input.focus();
-}
+    const modal = mask.querySelector('.modal');
+    const list = mask.querySelector('.folderPick');
+    const input = mask.querySelector('input');
+    const unfavBtn = mask.querySelector('[data-unfav]');
+    unfavBtn.hidden = !this.stats.favorited;
 
-/* ---------------------------------------------------------------- 右侧推荐 */
+    const close = () => {
+      document.removeEventListener('keydown', onKey);
+      mask.remove();
+    };
+    const onKey = (e) => { if (e.key === 'Escape') close(); };
 
-/** 一列推荐里的单条：16:9 缩略图 + 两行标题 + 作者 / 浏览数。 */
-function relRow(s) {
-  const a = document.createElement('a');
-  a.className = 'rrow';
-  a.href = MP.viewUrl(s);
-
-  const thumb = document.createElement('div');
-  thumb.className = 'relThumb';
-  thumb.style.background = MP.grad(s);
-  thumb.textContent = MP.initial(s);
-  if (s.hasCover && s.author && s.author.username) {
-    const img = document.createElement('img');
-    img.alt = '';
-    img.loading = 'lazy';
-    img.referrerPolicy = 'no-referrer';
-    img.addEventListener('error', () => img.remove());
-    img.src = '/api/sites/' + encodeURIComponent(s.author.username)
-      + '/' + encodeURIComponent(s.name) + '/cover';
-    thumb.appendChild(img);
-  }
-  const views = document.createElement('span');
-  views.className = 'rviews';
-  views.innerHTML = MP.icon('view') + MP.fmtNum(s.views);
-  thumb.appendChild(views);
-  a.appendChild(thumb);
-
-  const info = document.createElement('div');
-  info.className = 'rinfo';
-  const title = document.createElement('div');
-  title.className = 'rtitle';
-  title.textContent = s.title || s.name;
-  info.appendChild(title);
-  const meta = document.createElement('div');
-  meta.className = 'rmeta';
-  meta.textContent = (s.author ? s.author.name : '') + ' · ' + MP.fmtNum(s.likes) + ' 赞';
-  info.appendChild(meta);
-  a.appendChild(info);
-
-  return a;
-}
-
-/* ---------------------------------------------------------------- 关于这个站点（右侧第一块） */
-
-/** 关注按钮 / 私信按钮放在「关于这个站点」里，和作者信息同处一栏。 */
-function aboutActions(a, isOwn) {
-  const btns = document.createElement('div');
-  btns.className = 'wubtns';
-  if (!isOwn) {
-    btns.appendChild(wbtn(following ? 'check' : 'plus', following ? '已关注' : '关注', {
-      on: following,
-      click: toggleFollow,
-    }));
-  }
-  btns.appendChild(wbtn('message', '私信', {
-    href: isOwn ? '/messages' : '/messages?to=' + a.id,
-    title: isOwn ? '查看私信' : '给 ' + a.name + ' 发私信',
-  }));
-  return btns;
-}
-
-/**
- * 渲染右侧「关于这个站点」：作者 + 关注 / 私信 + 四个数字 + 去主页入口。
- * 站点信息变化（点赞、关注、发评论）后重绘一次即可。
- */
-function renderAbout() {
-  if (!site) return;
-  const a = site.author;
-  const isOwn = Boolean(me && me.id === a.id);
-
-  wabout.textContent = '';
-
-  const who = document.createElement('div');
-  who.className = 'wauthor';
-  const avatar = document.createElement('a');
-  avatar.className = 'avatar sm';
-  avatar.href = '/qwq/' + encodeURIComponent(a.username);
-  avatar.textContent = String(a.name || '?').charAt(0);
-  who.appendChild(avatar);
-
-  const meta = document.createElement('div');
-  meta.className = 'wameta';
-  const name = document.createElement('a');
-  name.className = 'waname';
-  name.href = '/qwq/' + encodeURIComponent(a.username);
-  name.textContent = a.name;
-  meta.appendChild(name);
-  const sub = document.createElement('div');
-  sub.className = 'wsub';
-  sub.textContent = [
-    authorProfile ? MP.fmtNum(authorProfile.stats.followers) + ' 粉丝' : '',
-    authorProfile ? authorProfile.stats.sites + ' 个页面' : '',
-  ].filter(Boolean).join(' · ') || '创作者';
-  meta.appendChild(sub);
-  who.appendChild(meta);
-  wabout.appendChild(who);
-
-  wabout.appendChild(aboutActions(a, isOwn));
-
-  const nums = document.createElement('div');
-  nums.className = 'wanums';
-  [
-    ['浏览', MP.fmtNum(stats.views)],
-    ['点赞', MP.fmtNum(stats.likes)],
-    ['投币', MP.fmtNum(stats.coins)],
-    ['收藏', MP.fmtNum(stats.favorites)],
-    ['评论', MP.fmtNum(stats.comments)],
-  ].forEach(([label, val]) => {
-    const cell = document.createElement('div');
-    cell.innerHTML = '<b>' + val + '</b><span>' + label + '</span>';
-    nums.appendChild(cell);
-  });
-  wabout.appendChild(nums);
-}
-
-/* ---------------------------------------------------------------- TA 的其他页面 */
-
-/** 侧栏里的单条：16:9 缩略图 + 两行标题 + 作者 / 赞数。 */
-function relRow(s) {
-  const a = document.createElement('a');
-  a.className = 'rrow';
-  a.href = MP.viewUrl(s);
-
-  const thumb = document.createElement('div');
-  thumb.className = 'relThumb';
-  thumb.style.background = MP.grad(s);
-  thumb.textContent = MP.initial(s);
-  if (s.hasCover && s.author && s.author.username) {
-    const img = document.createElement('img');
-    img.alt = '';
-    img.loading = 'lazy';
-    img.referrerPolicy = 'no-referrer';
-    img.addEventListener('error', () => img.remove());
-    img.src = '/api/sites/' + encodeURIComponent(s.author.username)
-      + '/' + encodeURIComponent(s.name) + '/cover';
-    thumb.appendChild(img);
-  }
-  const views = document.createElement('span');
-  views.className = 'rviews';
-  views.innerHTML = MP.icon('view') + MP.fmtNum(s.views);
-  thumb.appendChild(views);
-  a.appendChild(thumb);
-
-  const info = document.createElement('div');
-  info.className = 'rinfo';
-  const title = document.createElement('div');
-  title.className = 'rtitle';
-  title.textContent = s.title || s.name;
-  info.appendChild(title);
-  const meta = document.createElement('div');
-  meta.className = 'rmeta';
-  meta.textContent = (s.author ? s.author.name : '') + ' · ' + MP.fmtNum(s.likes) + ' 赞';
-  info.appendChild(meta);
-  a.appendChild(info);
-
-  return a;
-}
-
-/** TA 的其他页面：作者主页接口里带着站点和作者，已按更新时间排好。 */
-function renderUpMore() {
-  const upSites = (authorProfile ? authorProfile.sites : [])
-    .filter((s) => s.name !== site.name)
-    .slice(0, 6);
-  secUp.hidden = upSites.length === 0;
-  upMoreList.textContent = '';
-  upSites.forEach((s) => upMoreList.appendChild(relRow(s)));
-}
-
-/* ---------------------------------------------------------------- 底部吸附栏（仅全屏态） */
-
-const SNAP_KEY = 'mp_snap_collapsed';
-let snapCollapsed = MP.readFlag(SNAP_KEY);
-let commentBtn = null;   // 底部栏「评论」按钮，发评论后同步文字与悬浮提示
-
-snapHandle.innerHTML = MP.icon('triUp', null, 14);
-
-/** 吸附栏只在全屏态显示；收起后整条栏隐藏，只在左下角留一个小三角形。 */
-function applySnap() {
-  snapbar.hidden = !isFs() || snapCollapsed;
-  document.body.classList.toggle('snap-collapsed', snapCollapsed);
-  snapHandle.title = snapCollapsed ? '展开导航栏' : '收起导航栏';
-}
-
-snapHandle.addEventListener('click', () => {
-  snapCollapsed = false;
-  MP.writeFlag(SNAP_KEY, false);
-  applySnap();
-});
-
-/** 生成一个吸附栏按钮 / 链接。 */
-function makeItem(ic, text, opt) {
-  const o = opt || {};
-  const el = document.createElement(o.href ? 'a' : 'button');
-  el.className = 'snapItem' + (o.on ? ' on' : '');
-  if (o.href) el.href = o.href;
-  else el.type = 'button';
-  el.title = o.title || text;
-  el.innerHTML = MP.icon(ic) + '<span class="sText">' + MP.esc(text) + '</span>';
-  if (o.click) el.addEventListener('click', o.click);
-  return el;
-}
-
-/** 重新渲染底部吸附栏（互动状态变化时调用）。 */
-function renderBar() {
-  if (!site) return;
-  const a = site.author;
-  const isOwn = Boolean(me && me.id === a.id);
-
-  snapbar.textContent = '';
-
-  // 左组：分享 / 赞 / 收藏
-  const gLeft = document.createElement('div');
-  gLeft.className = 'sgroup';
-  gLeft.appendChild(makeItem('share', '分享', { click: sharePage }));
-  gLeft.appendChild(makeItem('like', '赞 ' + MP.fmtNum(stats.likes), {
-    on: stats.liked,
-    click: toggleLike,
-  }));
-  gLeft.appendChild(makeItem('coin', '投币 ' + MP.fmtNum(stats.coins), {
-    on: stats.coined > 0,
-    title: '投币支持这个页面',
-    click: openCoinPicker,
-  }));
-  gLeft.appendChild(makeItem('fav', '收藏 ' + MP.fmtNum(stats.favorites), {
-    on: stats.favorited,
-    title: stats.favorited
-      ? '已收藏到「' + folder + '」，点击可换收藏夹'
-      : '收藏到指定收藏夹',
-    click: toggleFavorite,
-  }));
-
-  // 中间：收起小三角形（点击整条栏收起，只在左下角留一个小三角形）
-  const mid = document.createElement('button');
-  mid.type = 'button';
-  mid.className = 'snapMid';
-  mid.title = '收起导航栏';
-  mid.innerHTML = MP.icon('triUp', null, 15);
-  mid.addEventListener('click', () => {
-    snapCollapsed = true;
-    MP.writeFlag(SNAP_KEY, true);
-    applySnap();
-  });
-
-  // 右组：评论 / 博主头像 / 关注 / 私信
-  const gRight = document.createElement('div');
-  gRight.className = 'sgroup';
-  const btnComment = makeItem('comment', '评论 ' + MP.fmtNum(stats.comments), { click: openSheet });
-  commentBtn = btnComment;
-  gRight.appendChild(btnComment);
-
-  const avEl = document.createElement('a');
-  avEl.className = 'snapItem';
-  avEl.href = '/qwq/' + encodeURIComponent(a.username);
-  avEl.title = a.name + ' 的主页';
-  avEl.innerHTML = '<span class="avatar xs">' + MP.esc(String(a.name || '?').charAt(0)) + '</span>'
-    + '<span class="sText">' + MP.esc(a.name) + '</span>';
-  gRight.appendChild(avEl);
-
-  if (!isOwn) {
-    gRight.appendChild(makeItem(following ? 'check' : 'plus', following ? '已关注' : '关注', {
-      on: following,
-      click: toggleFollow,
-    }));
-  }
-  gRight.appendChild(makeItem('message', '私信', {
-    href: isOwn ? '/messages' : '/messages?to=' + a.id,
-  }));
-
-  snapbar.appendChild(gLeft);
-  snapbar.appendChild(mid);
-  snapbar.appendChild(gRight);
-  applySnap();
-}
-
-/* ---------------------------------------------------------------- 全屏态 */
-
-// 进全屏前记一下滚动位置：全屏时正文被收起来，文档高度塌成 0，退出后浏览器会回到顶部
-let scrollBeforeFs = 0;
-
-function setFs(on) {
-  if (on === isFs()) return;
-  if (on) scrollBeforeFs = window.scrollY;
-
-  document.body.classList.toggle('view-fs', on);
-  document.body.classList.remove('fs-top');
-  if (!on) {
-    closeSheet();
-    window.scrollTo({ top: scrollBeforeFs, behavior: 'instant' });
-  }
-  renderFullButtons();
-  applySnap();
-}
-
-pFull.addEventListener('click', () => setFs(true));
-fsExit.addEventListener('click', () => setFs(false));
-
-// 顶到屏幕最上沿才滑出平台顶栏，移开就收回去；搜索 / 用户下拉展开时不收，否则没法用
-const topbarEl = document.querySelector('.topbar');
-fsTopEdge.addEventListener('mouseenter', () => document.body.classList.add('fs-top'));
-if (topbarEl) {
-  topbarEl.addEventListener('mouseenter', () => document.body.classList.add('fs-top'));
-  topbarEl.addEventListener('mouseleave', () => {
-    if (!isFs()) return;
-    setTimeout(() => {
-      if (!topbarEl.matches(':hover') && document.querySelector('.tsearch.open') === null
-        && document.querySelector('.tuser.open') === null) {
-        document.body.classList.remove('fs-top');
+    const renderList = () => {
+      list.textContent = '';
+      if (!folders.length) {
+        list.innerHTML = '<div class="empty">还没有收藏夹，先在下面新建一个</div>';
+        return;
       }
-    }, 220);
-  });
-}
-
-/* ---------------------------------------------------------------- 评论面板（全屏抽屉） */
-
-let sheetOpened = false;
-
-function openSheet() {
-  sheet.classList.add('open');
-  sheetOpened = true;
-}
-
-function closeSheet() {
-  sheet.classList.remove('open');
-  sheetOpened = false;
-}
-
-document.getElementById('sheetClose').addEventListener('click', closeSheet);
-
-// 拖拽上沿调高：最小约等于底栏高度（只露面板头部），最大铺满整屏
-const SHEET_MIN_H = 58;
-let gripFrom = null;
-
-function setSheetHeight(px) {
-  sheet.style.height = Math.min(Math.max(px, SHEET_MIN_H), window.innerHeight) + 'px';
-}
-
-sheetGrip.addEventListener('pointerdown', (e) => {
-  gripFrom = { y: e.clientY, h: sheet.getBoundingClientRect().height };
-  sheet.classList.add('dragging');
-  sheetGrip.setPointerCapture(e.pointerId);
-  e.preventDefault();
-});
-
-sheetGrip.addEventListener('pointermove', (e) => {
-  if (!gripFrom) return;
-  setSheetHeight(gripFrom.h + (gripFrom.y - e.clientY));
-});
-
-['pointerup', 'pointercancel'].forEach((type) => {
-  sheetGrip.addEventListener(type, (e) => {
-    if (!gripFrom) return;
-    gripFrom = null;
-    sheet.classList.remove('dragging');
-    if (sheetGrip.hasPointerCapture(e.pointerId)) sheetGrip.releasePointerCapture(e.pointerId);
-  });
-});
-
-// 窗口变小时把面板压回视口内
-window.addEventListener('resize', () => {
-  if (sheet.style.height) setSheetHeight(parseFloat(sheet.style.height));
-});
-
-// Esc：先收评论抽屉，再退全屏
-document.addEventListener('keydown', (e) => {
-  if (e.key !== 'Escape') return;
-  if (sheetOpened) { closeSheet(); return; }
-  if (isFs()) setFs(false);
-});
-
-/* ---------------------------------------------------------------- 评论区 */
-
-function authorNode(author) {
-  const a = document.createElement('a');
-  a.href = '/qwq/' + encodeURIComponent(author.username);
-  a.textContent = author.username;
-  return a;
-}
-
-function commentNode(c, isTop) {
-  const div = document.createElement('div');
-  div.className = 'comment';
-
-  // 左侧头像（和 B 站评论区一样一列到底）
-  const avatar = document.createElement('span');
-  avatar.className = 'avatar xs';
-  avatar.textContent = String(c.author.name || '?').charAt(0);
-  div.appendChild(avatar);
-
-  const main = document.createElement('div');
-  main.className = 'cMain';
-
-  const head = document.createElement('div');
-  head.className = 'cHead';
-  const who = document.createElement('span');
-  who.className = 'who';
-  who.appendChild(authorNode(c.author));
-  head.appendChild(who);
-
-  // 回复：显示在回复谁
-  if (c.replyTo != null) {
-    const parent = comments.find((x) => x.id === c.replyTo);
-    if (parent) {
-      const at = document.createElement('span');
-      at.className = 'at';
-      at.textContent = '回复 @' + parent.author.username;
-      head.appendChild(at);
-    }
-  }
-
-  const time = document.createElement('span');
-  time.className = 'time';
-  time.textContent = MP.timeAgo(c.createdAt);
-  head.appendChild(time);
-  main.appendChild(head);
-
-  const body = document.createElement('div');
-  body.className = 'cBody';
-  body.textContent = c.content;
-  main.appendChild(body);
-
-  const ops = document.createElement('div');
-  ops.className = 'cOps';
-
-  // 回复按钮：只挂在顶层评论上（回复的回复归到同一父评论）
-  if (isTop && me) {
-    const replyBtn = document.createElement('button');
-    replyBtn.type = 'button';
-    replyBtn.textContent = '回复';
-    replyBtn.addEventListener('click', () => toggleReplyBox(div, c));
-    ops.appendChild(replyBtn);
-  }
-
-  // 删除：作者本人或管理员（与后端 handleSiteCommentDelete 的判定一致）
-  const mine = me && (c.author.id === me.id || me.isAdmin);
-  if (mine) {
-    const delBtn = document.createElement('button');
-    delBtn.type = 'button';
-    delBtn.className = 'del';
-    delBtn.textContent = '删除';
-    delBtn.addEventListener('click', async () => {
-      if (!confirm('确定删除这条评论吗？')) return;
-      try {
-        await MP.api(API + '/comments/' + c.id, { method: 'DELETE' });
-        comments = comments.filter((x) => x.id !== c.id && x.replyTo !== c.id);
-        renderComments();
-        MP.toast('已删除');
-      } catch (err) { MP.toast(err.message); }
-    });
-    ops.appendChild(delBtn);
-  }
-
-  if (ops.children.length > 0) main.appendChild(ops);
-
-  // 挂上一级回复
-  if (isTop) {
-    const replies = comments.filter((r) => r.replyTo != null && rootOf(r).id === c.id);
-    if (replies.length > 0) {
-      const box = document.createElement('div');
-      box.className = 'replies';
-      replies.forEach((r) => box.appendChild(commentNode(r, false)));
-      main.appendChild(box);
-    }
-  }
-
-  div.appendChild(main);
-  return div;
-}
-
-/** 沿 replyTo 往上找到顶层评论。 */
-function rootOf(c) {
-  let cur = c;
-  const seen = new Set();
-  while (cur.replyTo != null && !seen.has(cur.replyTo)) {
-    seen.add(cur.replyTo);
-    const parent = comments.find((x) => x.id === cur.replyTo);
-    if (!parent) break;
-    cur = parent;
-  }
-  return cur;
-}
-
-/** 在评论下面展开 / 收起回复输入框。 */
-function toggleReplyBox(commentDiv, parent) {
-  const existing = commentDiv.querySelector('.replyBox');
-  if (existing) { existing.remove(); return; }
-
-  // 必须是 form：type=submit 按钮与 submit 事件只对 form 生效
-  const box = document.createElement('form');
-  box.className = 'replyBox';
-
-  const ta = document.createElement('textarea');
-  ta.className = 'area';
-  ta.maxLength = 500;
-  ta.placeholder = '回复 @' + parent.author.username + '（最多 500 字）…';
-  box.appendChild(ta);
-
-  const row = document.createElement('div');
-  row.className = 'cRow';
-  row.style.cssText = 'display:flex;justify-content:flex-end;gap:8px;margin-top:8px';
-  const cancel = document.createElement('button');
-  cancel.type = 'button';
-  cancel.className = 'ghost tiny';
-  cancel.textContent = '取消';
-  cancel.addEventListener('click', () => box.remove());
-  const submit = document.createElement('button');
-  submit.type = 'submit';
-  submit.textContent = '回复';
-  row.appendChild(cancel);
-  row.appendChild(submit);
-  box.appendChild(row);
-
-  box.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const content = ta.value.trim();
-    if (content === '') return;
-    submit.disabled = true;
-    try {
-      const data = await MP.api(API + '/comments', {
-        method: 'POST',
-        body: { content, replyTo: parent.id },
+      folders.forEach((f) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'fp' + (this.stats.favorited && f.name === this.folder ? ' on' : '');
+        btn.innerHTML = '<span>' + MP.esc(f.name) + '</span>'
+          + '<span class="ct">' + MP.fmtNum(f.count || 0) + ' 个</span>';
+        btn.addEventListener('click', () => saveToFolder(f.name));
+        list.appendChild(btn);
       });
-      comments.push(data.comment);
-      renderComments();
-      MP.toast('回复已发布');
+    };
+
+    /** 互动状态变化：常态操作栏、侧栏数字和全屏吸附栏都要跟着变。 */
+    const refresh = () => {
+      this.renderActions();
+      this.renderBar();
+      this.renderAbout();
+    };
+
+    /** 收藏 / 换夹，成功后关弹窗。 */
+    const saveToFolder = async (name) => {
+      try {
+        const data = await MP.api(this.api + '/favorite', { method: 'POST', body: { folder: name } });
+        this.stats.favorited = data.favorited;
+        this.folder = data.folder || name;
+        this.stats.favorites = data.favorites;
+        refresh();
+        close();
+        MP.toast('已收藏到「' + this.folder + '」');
+      } catch (err) {
+        MP.toast(err.message);
+      }
+    };
+
+    /** 取消收藏（按钮只在已收藏时出现）。 */
+    const unfavorite = async () => {
+      try {
+        const data = await MP.api(this.api + '/favorite', { method: 'DELETE' });
+        this.stats.favorited = data.favorited;
+        this.folder = null;
+        this.stats.favorites = data.favorites;
+        refresh();
+        close();
+        MP.toast('已取消收藏');
+      } catch (err) {
+        MP.toast(err.message);
+      }
+    };
+
+    /** 新建收藏夹并直接收进去。 */
+    const createAndSave = async () => {
+      const name = input.value.trim();
+      if (!name) {
+        MP.toast('收藏夹名字不能为空');
+        input.focus();
+        return;
+      }
+      try {
+        const data = await MP.api('/api/favorite-folders', { method: 'POST', body: { name } });
+        folders = data.folders || folders;
+        await saveToFolder(data.name);
+      } catch (err) {
+        MP.toast(err.message);
+      }
+    };
+
+    modal.querySelector('.modal-x').addEventListener('click', close);
+    mask.addEventListener('mousedown', (e) => { if (e.target === mask) close(); });
+    modal.querySelector('[data-create]').addEventListener('click', createAndSave);
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') createAndSave(); });
+    unfavBtn.addEventListener('click', unfavorite);
+    document.addEventListener('keydown', onKey);
+
+    renderList();
+    document.body.appendChild(mask);
+    if (!this.stats.favorited) input.focus();
+  }
+
+  /* ---------------------------------------------------------------- 右侧推荐 / TA 的其他页面 */
+
+  /** 侧栏里的单条：16:9 缩略图 + 两行标题 + 作者 / 赞数。右侧推荐与 TA 的其他页面共用。 */
+  relRow(s) {
+    const a = document.createElement('a');
+    a.className = 'rrow';
+    a.href = MP.viewUrl(s);
+
+    const thumb = document.createElement('div');
+    thumb.className = 'relThumb';
+    thumb.style.background = MP.grad(s);
+    thumb.textContent = MP.initial(s);
+    if (s.hasCover && s.author && s.author.username) {
+      const img = document.createElement('img');
+      img.alt = '';
+      img.loading = 'lazy';
+      img.referrerPolicy = 'no-referrer';
+      img.addEventListener('error', () => img.remove());
+      img.src = '/api/sites/' + encodeURIComponent(s.author.username)
+        + '/' + encodeURIComponent(s.name) + '/cover';
+      thumb.appendChild(img);
+    }
+    const views = document.createElement('span');
+    views.className = 'rviews';
+    views.innerHTML = MP.icon('view') + MP.fmtNum(s.views);
+    thumb.appendChild(views);
+    a.appendChild(thumb);
+
+    const info = document.createElement('div');
+    info.className = 'rinfo';
+    const title = document.createElement('div');
+    title.className = 'rtitle';
+    title.textContent = s.title || s.name;
+    info.appendChild(title);
+    const meta = document.createElement('div');
+    meta.className = 'rmeta';
+    meta.textContent = (s.author ? s.author.name : '') + ' · ' + MP.fmtNum(s.likes) + ' 赞';
+    info.appendChild(meta);
+    a.appendChild(info);
+
+    return a;
+  }
+
+  /* ---------------------------------------------------------------- 关于这个站点（右侧第一块） */
+
+  /** 关注按钮 / 私信按钮放在「关于这个站点」里，和作者信息同处一栏。 */
+  aboutActions(a, isOwn) {
+    const btns = document.createElement('div');
+    btns.className = 'wubtns';
+    if (!isOwn) {
+      btns.appendChild(this.wbtn(this.following ? 'check' : 'plus', this.following ? '已关注' : '关注', {
+        on: this.following,
+        click: () => this.toggleFollow(),
+      }));
+    }
+    btns.appendChild(this.wbtn('message', '私信', {
+      href: isOwn ? '/messages' : '/messages?to=' + a.id,
+      title: isOwn ? '查看私信' : '给 ' + a.name + ' 发私信',
+    }));
+    return btns;
+  }
+
+  /**
+   * 渲染右侧「关于这个站点」：作者 + 关注 / 私信 + 四个数字 + 去主页入口。
+   * 站点信息变化（点赞、关注、发评论）后重绘一次即可。
+   */
+  renderAbout() {
+    if (!this.site) return;
+    const a = this.site.author;
+    const isOwn = Boolean(this.me && this.me.id === a.id);
+
+    this.wabout.textContent = '';
+
+    const who = document.createElement('div');
+    who.className = 'wauthor';
+    const avatar = document.createElement('a');
+    avatar.className = 'avatar sm';
+    avatar.href = '/qwq/' + encodeURIComponent(a.username);
+    avatar.textContent = String(a.name || '?').charAt(0);
+    who.appendChild(avatar);
+
+    const meta = document.createElement('div');
+    meta.className = 'wameta';
+    const name = document.createElement('a');
+    name.className = 'waname';
+    name.href = '/qwq/' + encodeURIComponent(a.username);
+    name.textContent = a.name;
+    meta.appendChild(name);
+    const sub = document.createElement('div');
+    sub.className = 'wsub';
+    sub.textContent = [
+      this.authorProfile ? MP.fmtNum(this.authorProfile.stats.followers) + ' 粉丝' : '',
+      this.authorProfile ? this.authorProfile.stats.sites + ' 个页面' : '',
+    ].filter(Boolean).join(' · ') || '创作者';
+    meta.appendChild(sub);
+    who.appendChild(meta);
+    this.wabout.appendChild(who);
+
+    this.wabout.appendChild(this.aboutActions(a, isOwn));
+
+    const nums = document.createElement('div');
+    nums.className = 'wanums';
+    [
+      ['浏览', MP.fmtNum(this.stats.views)],
+      ['点赞', MP.fmtNum(this.stats.likes)],
+      ['投币', MP.fmtNum(this.stats.coins)],
+      ['收藏', MP.fmtNum(this.stats.favorites)],
+      ['评论', MP.fmtNum(this.stats.comments)],
+    ].forEach(([label, val]) => {
+      const cell = document.createElement('div');
+      cell.innerHTML = '<b>' + val + '</b><span>' + label + '</span>';
+      nums.appendChild(cell);
+    });
+    this.wabout.appendChild(nums);
+  }
+
+  /** TA 的其他页面：作者主页接口里带着站点和作者，已按更新时间排好。 */
+  renderUpMore() {
+    const upSites = (this.authorProfile ? this.authorProfile.sites : [])
+      .filter((s) => s.name !== this.site.name)
+      .slice(0, 6);
+    this.secUp.hidden = upSites.length === 0;
+    this.upMoreList.textContent = '';
+    upSites.forEach((s) => this.upMoreList.appendChild(this.relRow(s)));
+  }
+
+  /* ---------------------------------------------------------------- 底部吸附栏（仅全屏态） */
+
+  /** 吸附栏只在全屏态显示；收起后整条栏隐藏，只在左下角留一个小三角形。 */
+  applySnap() {
+    this.snapbar.hidden = !this.isFs() || this.snapCollapsed;
+    document.body.classList.toggle('snap-collapsed', this.snapCollapsed);
+    this.snapHandle.title = this.snapCollapsed ? '展开导航栏' : '收起导航栏';
+  }
+
+  /** 生成一个吸附栏按钮 / 链接。 */
+  makeItem(ic, text, opt) {
+    const o = opt || {};
+    const el = document.createElement(o.href ? 'a' : 'button');
+    el.className = 'snapItem' + (o.on ? ' on' : '');
+    if (o.href) el.href = o.href;
+    else el.type = 'button';
+    el.title = o.title || text;
+    el.innerHTML = MP.icon(ic) + '<span class="sText">' + MP.esc(text) + '</span>';
+    if (o.click) el.addEventListener('click', o.click);
+    return el;
+  }
+
+  /** 重新渲染底部吸附栏（互动状态变化时调用）。 */
+  renderBar() {
+    if (!this.site) return;
+    const a = this.site.author;
+    const isOwn = Boolean(this.me && this.me.id === a.id);
+
+    this.snapbar.textContent = '';
+
+    // 左组：分享 / 赞 / 收藏
+    const gLeft = document.createElement('div');
+    gLeft.className = 'sgroup';
+    gLeft.appendChild(this.makeItem('share', '分享', { click: () => this.sharePage() }));
+    gLeft.appendChild(this.makeItem('like', '赞 ' + MP.fmtNum(this.stats.likes), {
+      on: this.stats.liked,
+      click: () => this.toggleLike(),
+    }));
+    gLeft.appendChild(this.makeItem('coin', '投币 ' + MP.fmtNum(this.stats.coins), {
+      on: this.stats.coined > 0,
+      title: '投币支持这个页面',
+      click: () => this.openCoinPicker(),
+    }));
+    gLeft.appendChild(this.makeItem('fav', '收藏 ' + MP.fmtNum(this.stats.favorites), {
+      on: this.stats.favorited,
+      title: this.stats.favorited
+        ? '已收藏到「' + this.folder + '」，点击可换收藏夹'
+        : '收藏到指定收藏夹',
+      click: () => this.toggleFavorite(),
+    }));
+
+    // 中间：收起小三角形（点击整条栏收起，只在左下角留一个小三角形）
+    const mid = document.createElement('button');
+    mid.type = 'button';
+    mid.className = 'snapMid';
+    mid.title = '收起导航栏';
+    mid.innerHTML = MP.icon('triUp', null, 15);
+    mid.addEventListener('click', () => {
+      this.snapCollapsed = true;
+      MP.writeFlag(this.snapKey, true);
+      this.applySnap();
+    });
+
+    // 右组：评论 / 博主头像 / 关注 / 私信
+    const gRight = document.createElement('div');
+    gRight.className = 'sgroup';
+    const btnComment = this.makeItem('comment', '评论 ' + MP.fmtNum(this.stats.comments), { click: () => this.openSheet() });
+    this.commentBtn = btnComment;
+    gRight.appendChild(btnComment);
+
+    const avEl = document.createElement('a');
+    avEl.className = 'snapItem';
+    avEl.href = '/qwq/' + encodeURIComponent(a.username);
+    avEl.title = a.name + ' 的主页';
+    avEl.innerHTML = '<span class="avatar xs">' + MP.esc(String(a.name || '?').charAt(0)) + '</span>'
+      + '<span class="sText">' + MP.esc(a.name) + '</span>';
+    gRight.appendChild(avEl);
+
+    if (!isOwn) {
+      gRight.appendChild(this.makeItem(this.following ? 'check' : 'plus', this.following ? '已关注' : '关注', {
+        on: this.following,
+        click: () => this.toggleFollow(),
+      }));
+    }
+    gRight.appendChild(this.makeItem('message', '私信', {
+      href: isOwn ? '/messages' : '/messages?to=' + a.id,
+    }));
+
+    this.snapbar.appendChild(gLeft);
+    this.snapbar.appendChild(mid);
+    this.snapbar.appendChild(gRight);
+    this.applySnap();
+  }
+
+  /* ---------------------------------------------------------------- 全屏态 */
+
+  setFs(on) {
+    if (on === this.isFs()) return;
+    if (on) this.scrollBeforeFs = window.scrollY;
+
+    document.body.classList.toggle('view-fs', on);
+    document.body.classList.remove('fs-top');
+    if (!on) {
+      this.closeSheet();
+      window.scrollTo({ top: this.scrollBeforeFs, behavior: 'instant' });
+    }
+    this.renderFullButtons();
+    this.applySnap();
+  }
+
+  /* ---------------------------------------------------------------- 评论面板（全屏抽屉） */
+
+  openSheet() {
+    this.sheet.classList.add('open');
+    this.sheetOpened = true;
+  }
+
+  closeSheet() {
+    this.sheet.classList.remove('open');
+    this.sheetOpened = false;
+  }
+
+  setSheetHeight(px) {
+    this.sheet.style.height = Math.min(Math.max(px, ViewPage.SHEET_MIN_H), window.innerHeight) + 'px';
+  }
+
+  /* ---------------------------------------------------------------- 评论区 */
+
+  authorNode(author) {
+    const a = document.createElement('a');
+    a.href = '/qwq/' + encodeURIComponent(author.username);
+    a.textContent = author.username;
+    return a;
+  }
+
+  commentNode(c, isTop) {
+    const div = document.createElement('div');
+    div.className = 'comment';
+
+    // 左侧头像（和 B 站评论区一样一列到底）
+    const avatar = document.createElement('span');
+    avatar.className = 'avatar xs';
+    avatar.textContent = String(c.author.name || '?').charAt(0);
+    div.appendChild(avatar);
+
+    const main = document.createElement('div');
+    main.className = 'cMain';
+
+    const head = document.createElement('div');
+    head.className = 'cHead';
+    const who = document.createElement('span');
+    who.className = 'who';
+    who.appendChild(this.authorNode(c.author));
+    head.appendChild(who);
+
+    // 回复：显示在回复谁
+    if (c.replyTo != null) {
+      const parent = this.comments.find((x) => x.id === c.replyTo);
+      if (parent) {
+        const at = document.createElement('span');
+        at.className = 'at';
+        at.textContent = '回复 @' + parent.author.username;
+        head.appendChild(at);
+      }
+    }
+
+    const time = document.createElement('span');
+    time.className = 'time';
+    time.textContent = MP.timeAgo(c.createdAt);
+    head.appendChild(time);
+    main.appendChild(head);
+
+    const body = document.createElement('div');
+    body.className = 'cBody';
+    body.textContent = c.content;
+    main.appendChild(body);
+
+    const ops = document.createElement('div');
+    ops.className = 'cOps';
+
+    // 回复按钮：只挂在顶层评论上（回复的回复归到同一父评论）
+    if (isTop && this.me) {
+      const replyBtn = document.createElement('button');
+      replyBtn.type = 'button';
+      replyBtn.textContent = '回复';
+      replyBtn.addEventListener('click', () => this.toggleReplyBox(div, c));
+      ops.appendChild(replyBtn);
+    }
+
+    // 删除：作者本人或管理员（与后端 handleSiteCommentDelete 的判定一致）
+    const mine = this.me && (c.author.id === this.me.id || this.me.isAdmin);
+    if (mine) {
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'del';
+      delBtn.textContent = '删除';
+      delBtn.addEventListener('click', async () => {
+        if (!confirm('确定删除这条评论吗？')) return;
+        try {
+          await MP.api(this.api + '/comments/' + c.id, { method: 'DELETE' });
+          this.comments = this.comments.filter((x) => x.id !== c.id && x.replyTo !== c.id);
+          this.renderComments();
+          MP.toast('已删除');
+        } catch (err) { MP.toast(err.message); }
+      });
+      ops.appendChild(delBtn);
+    }
+
+    if (ops.children.length > 0) main.appendChild(ops);
+
+    // 挂上一级回复
+    if (isTop) {
+      const replies = this.comments.filter((r) => r.replyTo != null && this.rootOf(r).id === c.id);
+      if (replies.length > 0) {
+        const box = document.createElement('div');
+        box.className = 'replies';
+        replies.forEach((r) => box.appendChild(this.commentNode(r, false)));
+        main.appendChild(box);
+      }
+    }
+
+    div.appendChild(main);
+    return div;
+  }
+
+  /** 沿 replyTo 往上找到顶层评论。 */
+  rootOf(c) {
+    let cur = c;
+    const seen = new Set();
+    while (cur.replyTo != null && !seen.has(cur.replyTo)) {
+      seen.add(cur.replyTo);
+      const parent = this.comments.find((x) => x.id === cur.replyTo);
+      if (!parent) break;
+      cur = parent;
+    }
+    return cur;
+  }
+
+  /** 在评论下面展开 / 收起回复输入框。 */
+  toggleReplyBox(commentDiv, parent) {
+    const existing = commentDiv.querySelector('.replyBox');
+    if (existing) { existing.remove(); return; }
+
+    // 必须是 form：type=submit 按钮与 submit 事件只对 form 生效
+    const box = document.createElement('form');
+    box.className = 'replyBox';
+
+    const ta = document.createElement('textarea');
+    ta.className = 'area';
+    ta.maxLength = 500;
+    ta.placeholder = '回复 @' + parent.author.username + '（最多 500 字）…';
+    box.appendChild(ta);
+
+    const row = document.createElement('div');
+    row.className = 'cRow';
+    row.style.cssText = 'display:flex;justify-content:flex-end;gap:8px;margin-top:8px';
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'ghost tiny';
+    cancel.textContent = '取消';
+    cancel.addEventListener('click', () => box.remove());
+    const submit = document.createElement('button');
+    submit.type = 'submit';
+    submit.textContent = '回复';
+    row.appendChild(cancel);
+    row.appendChild(submit);
+    box.appendChild(row);
+
+    box.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const content = ta.value.trim();
+      if (content === '') return;
+      submit.disabled = true;
+      try {
+        const data = await MP.api(this.api + '/comments', {
+          method: 'POST',
+          body: { content, replyTo: parent.id },
+        });
+        this.comments.push(data.comment);
+        this.renderComments();
+        MP.toast('回复已发布');
+      } catch (err) {
+        MP.toast(err.message);
+        submit.disabled = false;
+      }
+    });
+
+    commentDiv.appendChild(box);
+    ta.focus();
+  }
+
+  /** 评论列表同时渲染到常态页和全屏抽屉（两处共用同一份数据）。 */
+  renderComments() {
+    const tops = this.comments.filter((c) => c.replyTo == null);
+
+    this.cList.textContent = '';
+    tops.forEach((c) => this.cList.appendChild(this.commentNode(c, true)));
+    this.cEmpty.hidden = this.comments.length > 0;
+    this.cHead.textContent = this.comments.length;
+    this.sHead.textContent = this.comments.length;
+    this.sheetList.textContent = '';
+    tops.forEach((c) => this.sheetList.appendChild(this.commentNode(c, true)));
+
+    // 底部栏上的评论数同步（可见文字 + 悬浮提示）
+    this.stats.comments = this.comments.length;
+    if (this.commentBtn) {
+      this.commentBtn.title = '评论 ' + MP.fmtNum(this.stats.comments);
+      const text = this.commentBtn.querySelector('.sText');
+      if (text) text.textContent = this.commentBtn.title;
+    }
+    // 「关于这个站点」里的评论数跟着变
+    this.renderAbout();
+  }
+
+  /** 两个评论表单（常态页 / 全屏抽屉）共用这一个提交动作。 */
+  async submitForm(form, e) {
+    e.preventDefault();
+    const input = form.querySelector('textarea');
+    const content = input.value.trim();
+    if (content === '') return;
+    const btn = form.querySelector('button[type="submit"]');
+    if (!(await this.needLogin())) return;
+    btn.disabled = true;
+    try {
+      const data = await MP.api(this.api + '/comments', { method: 'POST', body: { content } });
+      this.comments.push(data.comment);
+      input.value = '';
+      this.renderComments();
+      MP.toast('评论已发布');
     } catch (err) {
       MP.toast(err.message);
-      submit.disabled = false;
+    } finally {
+      btn.disabled = false;
     }
-  });
-
-  commentDiv.appendChild(box);
-  ta.focus();
-}
-
-/** 评论列表同时渲染到常态页和全屏抽屉（两处共用同一份数据）。 */
-function renderComments() {
-  const tops = comments.filter((c) => c.replyTo == null);
-
-  cList.textContent = '';
-  tops.forEach((c) => cList.appendChild(commentNode(c, true)));
-  cEmpty.hidden = comments.length > 0;
-  cHead.textContent = comments.length;
-  sHead.textContent = comments.length;
-  sheetList.textContent = '';
-  tops.forEach((c) => sheetList.appendChild(commentNode(c, true)));
-
-  // 底部栏上的评论数同步（可见文字 + 悬浮提示）
-  stats.comments = comments.length;
-  if (commentBtn) {
-    commentBtn.title = '评论 ' + MP.fmtNum(stats.comments);
-    const text = commentBtn.querySelector('.sText');
-    if (text) text.textContent = commentBtn.title;
   }
-  // 「关于这个站点」里的评论数跟着变
-  renderAbout();
-}
 
-/** 两个评论表单（常态页 / 全屏抽屉）共用这一个提交动作。 */
-async function submitForm(form, e) {
-  e.preventDefault();
-  const input = form.querySelector('textarea');
-  const content = input.value.trim();
-  if (content === '') return;
-  const btn = form.querySelector('button[type="submit"]');
-  if (!(await needLogin())) return;
-  btn.disabled = true;
-  try {
-    const data = await MP.api(API + '/comments', { method: 'POST', body: { content } });
-    comments.push(data.comment);
-    input.value = '';
-    renderComments();
-    MP.toast('评论已发布');
-  } catch (err) {
-    MP.toast(err.message);
-  } finally {
-    btn.disabled = false;
+  /**
+   * 未登录时把两个输入框的占位改成「登录后可以评论」：
+   * 现在点进去能打字，一提交才被弹去登录页，先告诉人一声更省事。
+   */
+  syncComposer() {
+    [this.cForm, this.sfForm].forEach((form) => {
+      const ta = form.querySelector('textarea');
+      ta.placeholder = this.me ? '友善评论，最多 500 字…' : '登录后可以发表评论';
+    });
   }
 }
 
-cForm.addEventListener('submit', (e) => submitForm(cForm, e));
-sfForm.addEventListener('submit', (e) => submitForm(sfForm, e));
-
-/**
- * 未登录时把两个输入框的占位改成「登录后可以评论」：
- * 现在点进去能打字，一提交才被弹去登录页，先告诉人一声更省事。
- */
-function syncComposer() {
-  [cForm, sfForm].forEach((form) => {
-    const ta = form.querySelector('textarea');
-    ta.placeholder = me ? '友善评论，最多 500 字…' : '登录后可以发表评论';
-  });
-}
-
-/* ---------------------------------------------------------------- 启动 */
-
-(async () => {
-  me = await MP.me();
-  syncComposer();
-
-  try {
-    const data = await MP.api(API + '/stats');
-    site = data.site;
-    stats = data.stats;
-    folder = stats.folder || null;
-  } catch (err) {
-    missing.hidden = false;
-    return;
-  }
-
-  grid.hidden = false;
-
-  // 作者主页：粉丝数、TA 的其他页面（拉不到就只少这两块，不影响观看）
-  MP.api('/api/u/' + encodeURIComponent(OWNER) + '/profile')
-    .then((data) => {
-      authorProfile = data;
-      if (me && me.id !== site.author.id) following = data.isFollowing;
-      renderAbout();
-      renderUpMore();
-    })
-    .catch(() => { /* 作者主页接口失败时侧栏只保留「关于这个站点」的作者部分 */ });
-
-  // 关注状态：登录后才查得到
-  if (me && me.id !== site.author.id) {
-    try {
-      const social = await MP.api('/api/users/' + site.author.id + '/social');
-      following = social.isFollowing;
-    } catch { /* 查不到就当没关注 */ }
-  }
-
-  // 进观看页记录一条浏览历史（未登录时服务端会回 401，忽略即可）
-  if (me) {
-    MP.api('/api/history', { method: 'POST', body: { username: OWNER, site: SITE_NAME } })
-      .catch(() => { /* 历史记录失败不影响观看 */ });
-  }
-
-  renderHead();
-  renderActions();
-  renderDesc();
-  renderAbout();
-  renderFullButtons();
-  renderFrame();
-  renderBar();
-
-  // 评论列表
-  try {
-    const data = await MP.api(API + '/comments');
-    comments = data.comments;
-    renderComments();
-  } catch (err) {
-    cEmpty.hidden = false;
-    cEmpty.textContent = err.message;
-  }
-})();
+new ViewPage().init();
 </script>
 </body>
 </html>

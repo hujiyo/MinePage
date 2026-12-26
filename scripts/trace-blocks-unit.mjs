@@ -5,7 +5,7 @@
 //   step2 [R] 92 字
 //   step2 [T] "围巾都在动，背景有山和滚动的路面。"
 // 一句话被同 step 内的思考劈成两半 → 用户看到「…翅膀、/ 思考 / 围巾都在动」。
-import { deriveTrace } from '../lib/agent/trace.js';
+import { traceService } from '../lib/agent/trace.js';
 
 let pass = 0; let fail = 0;
 const ok = (n, c, d = '') => {
@@ -21,7 +21,7 @@ const kindsOf = (turn) => (turn.blocks ?? []).map((b) => b.kind);
    ================================================================ */
 console.log('\n[1] step 内部：正文被思考劈开');
 {
-  const view = deriveTrace([
+  const view = traceService.deriveTrace([
     { type: 'turn_start', turn: 1, at: at(0) },
     { type: 'llm_start', step: 1, at: at(1) },
     { type: 'reasoning_delta', text: '想A', at: at(2) },
@@ -48,7 +48,7 @@ console.log('\n[1] step 内部：正文被思考劈开');
    ================================================================ */
 console.log('\n[2] 工具调用是硬边界');
 {
-  const view = deriveTrace([
+  const view = traceService.deriveTrace([
     { type: 'turn_start', turn: 1, at: at(0) },
     { type: 'llm_start', step: 1, at: at(1) },
     { type: 'reasoning_delta', text: '想1', at: at(2) },
@@ -75,7 +75,7 @@ console.log('\n[2] 工具调用是硬边界');
    ================================================================ */
 console.log('\n[3] 跨 step：上句已说完 → 不接');
 {
-  const view = deriveTrace([
+  const view = traceService.deriveTrace([
     { type: 'turn_start', turn: 1, at: at(0) },
     { type: 'llm_start', step: 1, at: at(1) },
     { type: 'text', text: '第一轮说完了。', at: at(2) },
@@ -95,7 +95,7 @@ console.log('\n[3] 跨 step：上句已说完 → 不接');
    ================================================================ */
 console.log('\n[4] 跨 step：上句没说完 → 接上');
 {
-  const view = deriveTrace([
+  const view = traceService.deriveTrace([
     { type: 'turn_start', turn: 1, at: at(0) },
     { type: 'llm_start', step: 1, at: at(1) },
     { type: 'text', text: '这句话还没说完，', at: at(2) },
@@ -116,7 +116,7 @@ console.log('\n[4] 跨 step：上句没说完 → 接上');
    ================================================================ */
 console.log('\n[5] 跨 step 且中间有工具 → 不接');
 {
-  const view = deriveTrace([
+  const view = traceService.deriveTrace([
     { type: 'turn_start', turn: 1, at: at(0) },
     { type: 'llm_start', step: 1, at: at(1) },
     { type: 'text', text: '还没说完，', at: at(2) },
@@ -138,7 +138,7 @@ console.log('\n[5] 跨 step 且中间有工具 → 不接');
    ================================================================ */
 console.log('\n[6] 真实故障形态复现');
 {
-  const view = deriveTrace([
+  const view = traceService.deriveTrace([
     { type: 'turn_start', turn: 1, at: at(0) },
     { type: 'llm_start', step: 1, at: at(1) },
     { type: 'reasoning_delta', text: '看一下', at: at(2) },
@@ -173,7 +173,7 @@ console.log('\n[6] 真实故障形态复现');
    ================================================================ */
 console.log('\n[7] 老数据兼容');
 {
-  const view = deriveTrace([
+  const view = traceService.deriveTrace([
     { type: 'turn_start', turn: 1, at: at(0) },
     { type: 'llm_start', step: 1, at: at(1) },
     { type: 'reasoning_delta', text: '只有思考', at: at(2) },

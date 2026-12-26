@@ -27,154 +27,169 @@
 
 <script src="/_assets/app.js"></script>
 <script>
-MP.topbar({ active: 'messages' });
+(() => {
+  class MessagesPage {
+    constructor() {
+      // ?to=<用户 id> 直接从创作者主页 / 观看页的「私信」跳进来
+      this.TO = Number(new URLSearchParams(location.search).get('to') || 0);
 
-// ?to=<用户 id> 直接从创作者主页 / 观看页的「私信」跳进来
-const TO = Number(new URLSearchParams(location.search).get('to') || 0);
+      this.convBox = document.getElementById('convList');
+      this.headBox = document.getElementById('chatHead');
+      this.bodyBox = document.getElementById('chatBody');
+      this.input = document.getElementById('chatInput');
+      this.chatForm = document.getElementById('chatForm');
 
-const convBox = document.getElementById('convList');
-const headBox = document.getElementById('chatHead');
-const bodyBox = document.getElementById('chatBody');
-const input = document.getElementById('chatInput');
+      this.me = null;
+      this.convs = [];      // [{ user, lastMessage, unread }]
+      this.curId = this.TO || 0; // 当前会话的对方 id
+      this.curUser = null;  // 当前会话的对方资料
+      this.messages = [];   // [{ id, fromMe, content, at }]
+    }
 
-let me = null;
-let convs = [];      // [{ user, lastMessage, unread }]
-let curId = TO || 0; // 当前会话的对方 id
-let curUser = null;  // 当前会话的对方资料
-let messages = [];   // [{ id, fromMe, content, at }]
+    init() {
+      MP.topbar({ active: 'messages' });
+      this.chatForm.addEventListener('submit', (e) => this.onSubmit(e));
+      this.boot();
+    }
 
-// ---------------------------------------------------------------- 会话列表
+    // ---------------------------------------------------------------- 会话列表
 
-function renderConvs() {
-  convBox.textContent = '';
+    renderConvs() {
+      const convBox = this.convBox;
+      convBox.textContent = '';
 
-  if (!convs.length) {
-    convBox.innerHTML = '<div class="empty" style="padding:24px 14px">还没有私信。去创作者主页点「私信」开始聊天。</div>';
-    return;
+      if (!this.convs.length) {
+        convBox.innerHTML = '<div class="empty" style="padding:24px 14px">还没有私信。去创作者主页点「私信」开始聊天。</div>';
+        return;
+      }
+
+      this.convs.forEach((c) => {
+        const item = document.createElement('div');
+        item.className = 'msgItem' + (c.user.id === this.curId ? ' on' : '');
+        item.innerHTML = '<span class="avatar sm">' + MP.esc(String(c.user.name || '?').charAt(0)) + '</span>'
+          + '<div class="mi"><div class="nm"><span>' + MP.esc(c.user.name) + '</span>'
+          + '<time>' + MP.esc(MP.timeAgo(c.lastMessage?.at)) + '</time></div>'
+          + '<div class="pv">' + MP.esc(c.lastMessage?.content || '') + '</div></div>';
+        item.addEventListener('click', () => this.openConv(c.user.id));
+        convBox.appendChild(item);
+      });
+    }
+
+    // ---------------------------------------------------------------- 单个会话
+
+    renderChat() {
+      if (!this.curUser) {
+        this.headBox.textContent = '';
+        this.bodyBox.innerHTML = '<div class="empty">选一个会话开始聊天。</div>';
+        return;
+      }
+
+      const curUser = this.curUser;
+      this.headBox.innerHTML = MP.esc(curUser.name)
+        + '<small><a href="/qwq/' + encodeURIComponent(curUser.username) + '">查看主页</a></small>';
+
+      this.bodyBox.textContent = '';
+      if (!this.messages.length) {
+        this.bodyBox.innerHTML = '<div class="empty">还没有消息，打个招呼吧。</div>';
+        return;
+      }
+
+      this.messages.forEach((m) => {
+        const wrap = document.createElement('div');
+        wrap.className = 'bubble' + (m.fromMe ? ' me' : '');
+        const av = document.createElement('span');
+        av.className = 'avatar xs';
+        av.textContent = String(m.fromMe ? this.me.name : curUser.name).charAt(0);
+        const txt = document.createElement('div');
+        txt.className = 'btxt';
+        txt.textContent = m.content;
+        const t = document.createElement('span');
+        t.className = 'bt';
+        t.textContent = MP.fmtTime(m.at);
+        wrap.appendChild(av);
+        wrap.appendChild(txt);
+        wrap.appendChild(t);
+        this.bodyBox.appendChild(wrap);
+      });
+      this.bodyBox.scrollTop = this.bodyBox.scrollHeight;
+    }
+
+    /** 打开与某人的会话：拉历史（服务端顺手把对方发来的标为已读）。 */
+    async openConv(userId) {
+      this.curId = userId;
+      this.renderConvs();
+
+      try {
+        const data = await MP.api('/api/messages/' + userId);
+        this.curUser = data.user;
+        this.messages = data.messages;
+        // 拉完顺便更新左侧列表的未读小红点
+        const conv = this.convs.find((c) => c.user.id === userId);
+        if (conv) conv.unread = 0;
+        this.renderChat();
+        this.refreshConvs();
+      } catch (err) {
+        this.curUser = null;
+        this.messages = [];
+        this.headBox.textContent = '';
+        this.bodyBox.innerHTML = '<div class="empty">' + MP.esc(err.message) + '</div>';
+      }
+    }
+
+    /** 只刷新左栏（不丢当前会话选中态）。 */
+    async refreshConvs() {
+      try {
+        const data = await MP.api('/api/messages');
+        this.convs = data.conversations;
+        this.renderConvs();
+      } catch { /* 静默：左栏刷新失败不影响正在看的会话 */ }
+    }
+
+    // ---------------------------------------------------------------- 发送
+
+    async onSubmit(e) {
+      e.preventDefault();
+      const text = this.input.value.trim();
+      if (!text || !this.curUser) return;
+
+      this.input.disabled = true;
+      try {
+        const data = await MP.api('/api/messages/' + this.curUser.id, { method: 'POST', body: { content: text } });
+        this.messages.push({ id: data.id, fromMe: true, content: text, at: data.at });
+        this.input.value = '';
+        this.renderChat();
+        this.refreshConvs();
+      } catch (err) {
+        MP.toast(err.message);
+      } finally {
+        this.input.disabled = false;
+        this.input.focus();
+      }
+    }
+
+    // ---------------------------------------------------------------- 启动
+
+    async boot() {
+      this.me = await MP.requireLogin();
+      if (!this.me) return;
+      if (this.TO === this.me.id) {
+        this.bodyBox.innerHTML = '<div class="empty">不能和自己私信。</div>';
+        return;
+      }
+
+      await this.refreshConvs();
+
+      if (this.curId) {
+        await this.openConv(this.curId);
+      } else if (this.convs.length) {
+        await this.openConv(this.convs[0].user.id);
+      } else {
+        this.renderChat();
+      }
+    }
   }
 
-  convs.forEach((c) => {
-    const item = document.createElement('div');
-    item.className = 'msgItem' + (c.user.id === curId ? ' on' : '');
-    item.innerHTML = '<span class="avatar sm">' + MP.esc(String(c.user.name || '?').charAt(0)) + '</span>'
-      + '<div class="mi"><div class="nm"><span>' + MP.esc(c.user.name) + '</span>'
-      + '<time>' + MP.esc(MP.timeAgo(c.lastMessage?.at)) + '</time></div>'
-      + '<div class="pv">' + MP.esc(c.lastMessage?.content || '') + '</div></div>';
-    item.addEventListener('click', () => openConv(c.user.id));
-    convBox.appendChild(item);
-  });
-}
-
-// ---------------------------------------------------------------- 单个会话
-
-function renderChat() {
-  if (!curUser) {
-    headBox.textContent = '';
-    bodyBox.innerHTML = '<div class="empty">选一个会话开始聊天。</div>';
-    return;
-  }
-
-  headBox.innerHTML = MP.esc(curUser.name)
-    + '<small><a href="/qwq/' + encodeURIComponent(curUser.username) + '">查看主页</a></small>';
-
-  bodyBox.textContent = '';
-  if (!messages.length) {
-    bodyBox.innerHTML = '<div class="empty">还没有消息，打个招呼吧。</div>';
-    return;
-  }
-
-  messages.forEach((m) => {
-    const wrap = document.createElement('div');
-    wrap.className = 'bubble' + (m.fromMe ? ' me' : '');
-    const av = document.createElement('span');
-    av.className = 'avatar xs';
-    av.textContent = String(m.fromMe ? me.name : curUser.name).charAt(0);
-    const txt = document.createElement('div');
-    txt.className = 'btxt';
-    txt.textContent = m.content;
-    const t = document.createElement('span');
-    t.className = 'bt';
-    t.textContent = MP.fmtTime(m.at);
-    wrap.appendChild(av);
-    wrap.appendChild(txt);
-    wrap.appendChild(t);
-    bodyBox.appendChild(wrap);
-  });
-  bodyBox.scrollTop = bodyBox.scrollHeight;
-}
-
-/** 打开与某人的会话：拉历史（服务端顺手把对方发来的标为已读）。 */
-async function openConv(userId) {
-  curId = userId;
-  renderConvs();
-
-  try {
-    const data = await MP.api('/api/messages/' + userId);
-    curUser = data.user;
-    messages = data.messages;
-    // 拉完顺便更新左侧列表的未读小红点
-    const conv = convs.find((c) => c.user.id === userId);
-    if (conv) conv.unread = 0;
-    renderChat();
-    refreshConvs();
-  } catch (err) {
-    curUser = null;
-    messages = [];
-    headBox.textContent = '';
-    bodyBox.innerHTML = '<div class="empty">' + MP.esc(err.message) + '</div>';
-  }
-}
-
-/** 只刷新左栏（不丢当前会话选中态）。 */
-async function refreshConvs() {
-  try {
-    const data = await MP.api('/api/messages');
-    convs = data.conversations;
-    renderConvs();
-  } catch { /* 静默：左栏刷新失败不影响正在看的会话 */ }
-}
-
-// ---------------------------------------------------------------- 发送
-
-document.getElementById('chatForm').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const text = input.value.trim();
-  if (!text || !curUser) return;
-
-  input.disabled = true;
-  try {
-    const data = await MP.api('/api/messages/' + curUser.id, { method: 'POST', body: { content: text } });
-    messages.push({ id: data.id, fromMe: true, content: text, at: data.at });
-    input.value = '';
-    renderChat();
-    refreshConvs();
-  } catch (err) {
-    MP.toast(err.message);
-  } finally {
-    input.disabled = false;
-    input.focus();
-  }
-});
-
-// ---------------------------------------------------------------- 启动
-
-(async () => {
-  me = await MP.requireLogin();
-  if (!me) return;
-  if (TO === me.id) {
-    bodyBox.innerHTML = '<div class="empty">不能和自己私信。</div>';
-    return;
-  }
-
-  await refreshConvs();
-
-  if (curId) {
-    await openConv(curId);
-  } else if (convs.length) {
-    await openConv(convs[0].user.id);
-  } else {
-    renderChat();
-  }
+  new MessagesPage().init();
 })();
 </script>
 </body>

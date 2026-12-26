@@ -64,461 +64,501 @@
 
 <script src="/_assets/app.js"></script>
 <script>
-MP.topbar();
+(() => {
+  /**
+   * 创作者主页控制器：负责资料头部、粉丝 / 关注名单、作品筛选、批量删除、我的收藏与 Tab 切换。
+   * 所有页面状态都在实例字段里，DOM 回调和异步回调通过箭头函数转调实例方法。
+   */
+  class UserProfilePage {
+    constructor() {
+      this.notFoundBox = document.getElementById('notFound');
+      this.pageBox = document.getElementById('page');
+      this.avatarBox = document.getElementById('avatar');
+      this.nameBox = document.getElementById('pName');
+      this.statsBox = document.getElementById('pStats');
+      this.actionsBox = document.getElementById('actions');
+      this.chipsBox = document.getElementById('chips');
+      this.cardsBox = document.getElementById('cards');
+      this.workOps = document.getElementById('workOps');
+      this.selBar = document.getElementById('selBar');
+      this.pickAll = document.getElementById('pickAll');
+      this.pickCount = document.getElementById('pickCount');
+      this.batchDeleteBtn = document.getElementById('batchDeleteBtn');
+      this.favTab = document.querySelector('#utabs a[data-tab="favs"]');
+      this.favChipsBox = document.getElementById('favChips');
+      this.favCardsBox = document.getElementById('favCards');
+      this.aboutStats = document.getElementById('aboutStats');
 
-// URL 里的用户名：/qwq/:用户名（用户空间入口就是主页，没有 /u/ 这层）
-const USERNAME = decodeURIComponent(location.pathname.split('/').filter(Boolean)[1] || '');
+      // URL 里的用户名：/qwq/:用户名（用户空间入口就是主页，没有 /u/ 这层）
+      this.username = '';
+      this.profile = null;   // 当前创作者（服务端返回的资料 + 站点）
+      this.me = null;        // 当前登录用户（可能为 null）
+      this.tag = '';         // 作品标签筛选
+      this.favFolders = [];  // 自己的收藏夹（按后端 folder 分组）
+      this.favFolder = 0;
+      this.selecting = false;     // 作品是否处于批量操作模式（默认不显示勾选框）
+      this.picked = new Set();    // 已勾选的作品站名
+    }
 
-const notFoundBox = document.getElementById('notFound');
-const pageBox = document.getElementById('page');
-const avatarBox = document.getElementById('avatar');
-const nameBox = document.getElementById('pName');
-const statsBox = document.getElementById('pStats');
-const actionsBox = document.getElementById('actions');
-const chipsBox = document.getElementById('chips');
-const cardsBox = document.getElementById('cards');
-const workOps = document.getElementById('workOps');
-const selBar = document.getElementById('selBar');
-const pickAll = document.getElementById('pickAll');
-const pickCount = document.getElementById('pickCount');
-const batchDeleteBtn = document.getElementById('batchDeleteBtn');
-const favTab = document.querySelector('#utabs a[data-tab="favs"]');
-const favChipsBox = document.getElementById('favChips');
-const favCardsBox = document.getElementById('favCards');
-const aboutStats = document.getElementById('aboutStats');
+    init() {
+      MP.topbar();
 
-let profile = null;   // 当前创作者（服务端返回的资料 + 站点）
-let me = null;        // 当前登录用户（可能为 null）
-let tag = '';         // 作品标签筛选
-let favFolders = [];  // 自己的收藏夹（按后端 folder 分组）
-let favFolder = 0;
-let selecting = false;     // 作品是否处于批量操作模式（默认不显示勾选框）
-const picked = new Set();  // 已勾选的作品站名
+      this.username = decodeURIComponent(location.pathname.split('/').filter(Boolean)[1] || '');
 
-const sum = (list, key) => list.reduce((n, s) => n + (s[key] || 0), 0);
+      this.bindEvents();
+      this.start();
+    }
 
-// ---------------------------------------------------------------- 头部
+    bindEvents() {
+      document.getElementById('selectBtn').addEventListener('click', () => this.startSelecting());
+      document.getElementById('doneBtn').addEventListener('click', () => this.stopSelecting());
+      this.pickAll.addEventListener('change', () => this.onPickAllChange());
+      this.batchDeleteBtn.addEventListener('click', () => this.batchDelete());
 
-function renderProfile() {
-  const { user, stats, sites } = profile;
-  const isOwn = Boolean(me && me.id === user.id);
+      document.getElementById('utabs').addEventListener('click', (e) => this.switchTab(e));
+    }
 
-  document.title = user.username + ' · MinePage';
-  avatarBox.textContent = String(user.username || '?').charAt(0).toUpperCase();
-  nameBox.textContent = user.username;
-  document.getElementById('aboutBio').textContent = user.bio || '这个人很懒，什么都没写。';
+    sum(list, key) {
+      return list.reduce((n, s) => n + (s[key] || 0), 0);
+    }
 
-  // 粉丝 / 关注有名单可看（/api/users/:id/follow-list），做成按钮；
-  // 作品和总浏览没有对应列表，保持纯文本。
-  statsBox.textContent = '';
-  [
-    ['粉丝', MP.fmtNum(stats.followers), () => openFollowList('followers')],
-    ['关注', MP.fmtNum(stats.following), () => openFollowList('following')],
-    ['作品', stats.sites],
-    ['总浏览', MP.fmtNum(stats.views)],
-  ].forEach(([label, val, onClick]) => {
-    const el = document.createElement(onClick ? 'button' : 'span');
-    if (onClick) {
-      el.type = 'button';
-      el.className = 'ustat';
+    // ---------------------------------------------------------------- 头部
+
+    renderProfile() {
+      const { user, stats, sites } = this.profile;
+      const isOwn = Boolean(this.me && this.me.id === user.id);
+
+      document.title = user.username + ' · MinePage';
+      this.avatarBox.textContent = String(user.username || '?').charAt(0).toUpperCase();
+      this.nameBox.textContent = user.username;
+      document.getElementById('aboutBio').textContent = user.bio || '这个人很懒，什么都没写。';
+
+      // 粉丝 / 关注有名单可看（/api/users/:id/follow-list），做成按钮；
+      // 作品和总浏览没有对应列表，保持纯文本。
+      this.statsBox.textContent = '';
+      [
+        ['粉丝', MP.fmtNum(stats.followers), () => this.openFollowList('followers')],
+        ['关注', MP.fmtNum(stats.following), () => this.openFollowList('following')],
+        ['作品', stats.sites],
+        ['总浏览', MP.fmtNum(stats.views)],
+      ].forEach(([label, val, onClick]) => {
+        const el = document.createElement(onClick ? 'button' : 'span');
+        if (onClick) {
+          el.type = 'button';
+          el.className = 'ustat';
+          el.addEventListener('click', onClick);
+        }
+        el.innerHTML = '<b>' + val + '</b> ' + label;
+        this.statsBox.appendChild(el);
+      });
+
+      this.renderActions(isOwn);
+
+      // 点赞 / 被收藏没有聚合接口，按 TA 的公开站点求和（同一份数据，不额外请求）。
+      // 硬币是平台统一统计的（作者花掉不会减少），直接用 stats.coinsReceived。
+      this.aboutStats.innerHTML = [
+        ['获得点赞', MP.fmtNum(this.sum(sites, 'likes'))],
+        ['被收藏', MP.fmtNum(this.sum(sites, 'favorites'))],
+        ['获赠硬币', MP.fmtNum(stats.coinsReceived ?? 0)],
+        ['作品数', stats.sites],
+      ].map(([label, val]) => '<div class="stat"><b>' + val + '</b><span>' + label + '</span></div>').join('');
+
+      // 收藏夹是私密的，只有本人能看；别人的主页不显示这个标签
+      this.favTab.hidden = !isOwn;
+      // 批量操作只对自己有用，别人的主页连入口都不显示
+      if (!isOwn) {
+        this.selecting = false;
+        this.picked.clear();
+      }
+      this.syncWorksChrome();
+    }
+
+    renderActions(isOwn) {
+      this.actionsBox.textContent = '';
+
+      if (isOwn) {
+        const edit = document.createElement('a');
+        edit.href = '/account';
+        edit.innerHTML = MP.icon('edit') + ' 编辑资料';
+        edit.className = 'badge';
+        edit.style.padding = '6px 14px';
+        this.actionsBox.appendChild(edit);
+        return;
+      }
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = this.profile.isFollowing ? 'ghost' : '';
+      btn.textContent = this.profile.isFollowing ? '已关注' : '+ 关注';
+      btn.addEventListener('click', () => this.toggleFollow(btn));
+      this.actionsBox.appendChild(btn);
+
+      const msg = document.createElement('a');
+      msg.href = '/messages?to=' + this.profile.user.id;
+      msg.innerHTML = '<button type="button" class="ghost">' + MP.icon('message') + ' 私信</button>';
+      this.actionsBox.appendChild(msg);
+    }
+
+    async toggleFollow(btn) {
+      if (!(await MP.me())) {
+        location.href = '/login?next=' + encodeURIComponent(location.pathname);
+        return;
+      }
+      btn.disabled = true;
+      try {
+        const { following, followers } = await MP.api('/api/users/' + this.profile.user.id + '/follow', {
+          method: this.profile.isFollowing ? 'DELETE' : 'POST',
+        });
+        this.profile.isFollowing = following;
+        this.profile.stats.followers = followers;
+        this.renderProfile();
+        MP.toast(following ? '已关注' : '已取消关注');
+      } catch (err) {
+        MP.toast(err.message);
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    // ---------------------------------------------------------------- 粉丝 / 关注名单
+
+    /**
+     * 名单里的每一行：头像 + 用户名（点进 TA 的主页）+ 关注按钮。
+     * 关注状态只改这一行按钮，不重绘整个弹层（重绘会把滚动位置也弄丢）。
+     */
+    followRow(user) {
+      const row = document.createElement('div');
+      row.className = 'frow';
+
+      const a = document.createElement('a');
+      a.className = 'fuser';
+      a.href = '/qwq/' + encodeURIComponent(user.username);
+      a.title = user.username;
+      const av = document.createElement('span');
+      av.className = 'avatar sm';
+      av.textContent = String(user.name || '?').charAt(0).toUpperCase();
+      const name = document.createElement('span');
+      name.className = 'fname';
+      name.textContent = user.name;
+      a.append(av, name);
+      row.appendChild(a);
+
+      // 自己的名字后面不摆按钮（不能关注自己），未登录时按钮只是引导去登录
+      if (this.me && this.me.id === user.id) return row;
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      this.paintFollowButton(btn, user);
+      btn.addEventListener('click', () => this.toggleFollowRow(btn, user));
+      row.appendChild(btn);
+      return row;
+    }
+
+    paintFollowButton(btn, user) {
+      btn.className = 'tiny' + (user.isFollowing ? ' ghost' : '');
+      btn.textContent = user.isFollowing ? '已关注' : '+ 关注';
+    }
+
+    async toggleFollowRow(btn, user) {
+      if (!this.me) {
+        location.href = '/login?next=' + encodeURIComponent(location.pathname);
+        return;
+      }
+      btn.disabled = true;
+      try {
+        const { following } = await MP.api('/api/users/' + user.id + '/follow', {
+          method: user.isFollowing ? 'DELETE' : 'POST',
+        });
+        user.isFollowing = following;
+        this.paintFollowButton(btn, user);
+        MP.toast(following ? '已关注' : '已取消关注');
+      } catch (err) {
+        MP.toast(err.message);
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    async openFollowList(type) {
+      const isFollowers = type === 'followers';
+
+      const mask = document.createElement('div');
+      mask.className = 'modal-mask';
+      mask.innerHTML = '<div class="modal" role="dialog" aria-modal="true" aria-labelledby="followTitle">'
+        + '<button class="modal-x" type="button" aria-label="关闭">×</button>'
+        + '<h2 class="modal-title" id="followTitle">' + (isFollowers ? '粉丝' : '关注') + '</h2>'
+        + '<div class="followList"><div class="hint">加载中…</div></div>'
+        + '</div>';
+      const listBox = mask.querySelector('.followList');
+
+      const close = () => {
+        document.removeEventListener('keydown', onKey);
+        mask.remove();
+      };
+      const onKey = (e) => { if (e.key === 'Escape') close(); };
+      mask.querySelector('.modal-x').addEventListener('click', close);
+      mask.addEventListener('mousedown', (e) => { if (e.target === mask) close(); });
+      document.addEventListener('keydown', onKey);
+      document.body.appendChild(mask);
+
+      let data;
+      try {
+        data = await MP.api('/api/users/' + this.profile.user.id + '/follow-list?type=' + type);
+      } catch (err) {
+        listBox.innerHTML = '<div class="empty">' + MP.esc(err.message) + '</div>';
+        return;
+      }
+
+      const { users } = data;
+      if (!users.length) {
+        listBox.innerHTML = '<div class="empty">'
+          + (isFollowers ? '还没有粉丝。' : '还没有关注任何人。') + '</div>';
+        return;
+      }
+      listBox.textContent = '';
+      users.forEach((u) => listBox.appendChild(this.followRow(u)));
+
+      // 接口按关注时间倒序最多给 N 位；到顶就说清楚，别让人以为名单就这么多人
+      if (users.length >= data.limit) {
+        const more = document.createElement('div');
+        more.className = 'hint';
+        more.textContent = '只列出最近 ' + data.limit + ' 位。';
+        listBox.appendChild(more);
+      }
+    }
+
+    // ---------------------------------------------------------------- 作品
+
+    chip(label, active, onClick) {
+      const el = document.createElement('span');
+      el.className = 'chip' + (active ? ' active' : '');
+      el.textContent = label;
       el.addEventListener('click', onClick);
+      return el;
     }
-    el.innerHTML = '<b>' + val + '</b> ' + label;
-    statsBox.appendChild(el);
-  });
 
-  renderActions(isOwn);
-
-  // 点赞 / 被收藏没有聚合接口，按 TA 的公开站点求和（同一份数据，不额外请求）。
-  // 硬币是平台统一统计的（作者花掉不会减少），直接用 stats.coinsReceived。
-  aboutStats.innerHTML = [
-    ['获得点赞', MP.fmtNum(sum(sites, 'likes'))],
-    ['被收藏', MP.fmtNum(sum(sites, 'favorites'))],
-    ['获赠硬币', MP.fmtNum(stats.coinsReceived ?? 0)],
-    ['作品数', stats.sites],
-  ].map(([label, val]) => '<div class="stat"><b>' + val + '</b><span>' + label + '</span></div>').join('');
-
-  // 收藏夹是私密的，只有本人能看；别人的主页不显示这个标签
-  favTab.hidden = !isOwn;
-  // 批量操作只对自己有用，别人的主页连入口都不显示
-  if (!isOwn) {
-    selecting = false;
-    picked.clear();
-  }
-  syncWorksChrome();
-}
-
-function renderActions(isOwn) {
-  actionsBox.textContent = '';
-
-  if (isOwn) {
-    const edit = document.createElement('a');
-    edit.href = '/account';
-    edit.innerHTML = MP.icon('edit') + ' 编辑资料';
-    edit.className = 'badge';
-    edit.style.padding = '6px 14px';
-    actionsBox.appendChild(edit);
-    return;
-  }
-
-  const btn = document.createElement('button');
-  btn.type = 'button';
-  btn.className = profile.isFollowing ? 'ghost' : '';
-  btn.textContent = profile.isFollowing ? '已关注' : '+ 关注';
-  btn.addEventListener('click', async () => {
-    if (!(await MP.me())) {
-      location.href = '/login?next=' + encodeURIComponent(location.pathname);
-      return;
-    }
-    btn.disabled = true;
-    try {
-      const { following, followers } = await MP.api('/api/users/' + profile.user.id + '/follow', {
-        method: profile.isFollowing ? 'DELETE' : 'POST',
+    renderChips() {
+      this.chipsBox.textContent = '';
+      const sites = this.profile.sites;
+      this.chipsBox.appendChild(this.chip('全部 ' + sites.length, this.tag === '', () => {
+        this.tag = ''; this.picked.clear(); this.renderChips(); this.renderWorks();
+      }));
+      MP.TAGS.forEach((t) => {
+        if (!t.key) return;
+        const count = sites.filter((s) => s.tag === t.key).length;
+        if (!count) return;
+        this.chipsBox.appendChild(this.chip(t.label + ' ' + count, this.tag === t.key, () => {
+          this.tag = t.key; this.picked.clear(); this.renderChips(); this.renderWorks();
+        }));
       });
-      profile.isFollowing = following;
-      profile.stats.followers = followers;
-      renderProfile();
-      MP.toast(following ? '已关注' : '已取消关注');
-    } catch (err) {
-      MP.toast(err.message);
-    } finally {
-      btn.disabled = false;
     }
-  });
-  actionsBox.appendChild(btn);
 
-  const msg = document.createElement('a');
-  msg.href = '/messages?to=' + profile.user.id;
-  msg.innerHTML = '<button type="button" class="ghost">' + MP.icon('message') + ' 私信</button>';
-  actionsBox.appendChild(msg);
-}
-
-// ---------------------------------------------------------------- 粉丝 / 关注名单
-
-/**
- * 名单里的每一行：头像 + 用户名（点进 TA 的主页）+ 关注按钮。
- * 关注状态只改这一行按钮，不重绘整个弹层（重绘会把滚动位置也弄丢）。
- */
-function followRow(user) {
-  const row = document.createElement('div');
-  row.className = 'frow';
-
-  const a = document.createElement('a');
-  a.className = 'fuser';
-  a.href = '/qwq/' + encodeURIComponent(user.username);
-  a.title = user.username;
-  const av = document.createElement('span');
-  av.className = 'avatar sm';
-  av.textContent = String(user.name || '?').charAt(0).toUpperCase();
-  const name = document.createElement('span');
-  name.className = 'fname';
-  name.textContent = user.name;
-  a.append(av, name);
-  row.appendChild(a);
-
-  // 自己的名字后面不摆按钮（不能关注自己），未登录时按钮只是引导去登录
-  if (me && me.id === user.id) return row;
-
-  const btn = document.createElement('button');
-  btn.type = 'button';
-  const paint = () => {
-    btn.className = 'tiny' + (user.isFollowing ? ' ghost' : '');
-    btn.textContent = user.isFollowing ? '已关注' : '+ 关注';
-  };
-  paint();
-  btn.addEventListener('click', async () => {
-    if (!me) {
-      location.href = '/login?next=' + encodeURIComponent(location.pathname);
-      return;
+    renderWorks() {
+      const sites = this.tag ? this.profile.sites.filter((s) => s.tag === this.tag) : this.profile.sites;
+      const isOwn = Boolean(this.me && this.me.id === this.profile.user.id);
+      if (!sites.length) {
+        // 筛选后可能一个都不剩，勾选集合要跟着清掉，避免对不存在的作品操作
+        this.picked.clear();
+        this.cardsBox.innerHTML = '<div class="empty" style="grid-column:1/-1">'
+          + (this.tag ? '这个标签下还没有页面。' : '还没有发布任何页面。') + '</div>';
+        this.syncWorksChrome();
+        this.renderPickBar(sites);
+        return;
+      }
+      // 自己的主页多一排「编辑 / 删除」，别人看到的是普通卡片
+      MP.renderCards(
+        this.cardsBox,
+        sites,
+        isOwn ? { manage: true, onDelete: (site) => this.afterDelete(site) } : undefined,
+      );
+      if (isOwn && this.selecting) this.mountPickers(sites);
+      this.syncWorksChrome();
+      this.renderPickBar(sites);
     }
-    btn.disabled = true;
-    try {
-      const { following } = await MP.api('/api/users/' + user.id + '/follow', {
-        method: user.isFollowing ? 'DELETE' : 'POST',
+
+    /** 切换「批量操作」入口和批量操作条：批量模式下才显示勾选框和工具栏。 */
+    syncWorksChrome() {
+      const isOwn = Boolean(this.profile && this.me && this.me.id === this.profile.user.id);
+      // 一个作品都没有时不给入口，省得点进去只有一个空态
+      const canSelect = isOwn && this.profile.sites.length > 0;
+      this.workOps.hidden = !canSelect || this.selecting;
+      this.selBar.hidden = !(canSelect && this.selecting);
+    }
+
+    /** 刷新批量操作条：已选数量、全选状态、按钮可用性。 */
+    renderPickBar(sites) {
+      this.pickCount.textContent = '已选择 ' + this.picked.size + ' 个作品';
+      this.pickAll.checked = sites.length > 0 && this.picked.size === sites.length;
+      this.pickAll.indeterminate = this.picked.size > 0 && this.picked.size < sites.length;
+      this.pickAll.disabled = sites.length === 0;
+      this.batchDeleteBtn.disabled = this.picked.size === 0;
+    }
+
+    /** 给卡片挂勾选框（renderCards 不支持扩展，渲染完再补）。 */
+    mountPickers(sites) {
+      const cards = this.cardsBox.querySelectorAll('.vcard');
+      sites.forEach((s, i) => {
+        const card = cards[i];
+        if (!card) return;
+        card.classList.toggle('picked', this.picked.has(s.name));
+
+        const label = document.createElement('label');
+        label.className = 'pick';
+        label.title = '选中后可批量删除';
+        const box = document.createElement('input');
+        box.type = 'checkbox';
+        box.checked = this.picked.has(s.name);
+        box.addEventListener('change', () => {
+          if (box.checked) this.picked.add(s.name);
+          else this.picked.delete(s.name);
+          card.classList.toggle('picked', box.checked);
+          this.renderPickBar(sites);
+        });
+        label.appendChild(box);
+        card.appendChild(label);
       });
-      user.isFollowing = following;
-      paint();
-      MP.toast(following ? '已关注' : '已取消关注');
-    } catch (err) {
-      MP.toast(err.message);
-    } finally {
-      btn.disabled = false;
     }
-  });
-  row.appendChild(btn);
-  return row;
-}
 
-async function openFollowList(type) {
-  const isFollowers = type === 'followers';
+    /** 删除成功后本地同步：列表、作品数、标签筛选一起刷新，不重新请求接口。 */
+    afterDelete(site) {
+      this.profile.sites = this.profile.sites.filter((s) => s !== site);
+      this.profile.stats.sites = Math.max(0, (this.profile.stats.sites || 1) - 1);
+      this.picked.delete(site.name);
+      // 当前筛选的标签下已经没有作品了就退回「全部」
+      if (this.tag && !this.profile.sites.some((s) => s.tag === this.tag)) this.tag = '';
+      this.renderProfile();
+      this.renderChips();
+      this.renderWorks();
+    }
 
-  const mask = document.createElement('div');
-  mask.className = 'modal-mask';
-  mask.innerHTML = '<div class="modal" role="dialog" aria-modal="true" aria-labelledby="followTitle">'
-    + '<button class="modal-x" type="button" aria-label="关闭">×</button>'
-    + '<h2 class="modal-title" id="followTitle">' + (isFollowers ? '粉丝' : '关注') + '</h2>'
-    + '<div class="followList"><div class="hint">加载中…</div></div>'
-    + '</div>';
-  const listBox = mask.querySelector('.followList');
+    // ---------------------------------------------------------------- 作品批量操作
 
-  const close = () => {
-    document.removeEventListener('keydown', onKey);
-    mask.remove();
-  };
-  const onKey = (e) => { if (e.key === 'Escape') close(); };
-  mask.querySelector('.modal-x').addEventListener('click', close);
-  mask.addEventListener('mousedown', (e) => { if (e.target === mask) close(); });
-  document.addEventListener('keydown', onKey);
-  document.body.appendChild(mask);
+    startSelecting() {
+      this.selecting = true;
+      this.picked.clear();
+      this.renderWorks();
+      MP.toast('勾选要删除的作品，或点「全选」');
+    }
 
-  let data;
-  try {
-    data = await MP.api('/api/users/' + profile.user.id + '/follow-list?type=' + type);
-  } catch (err) {
-    listBox.innerHTML = '<div class="empty">' + MP.esc(err.message) + '</div>';
-    return;
-  }
+    stopSelecting() {
+      this.selecting = false;
+      this.picked.clear();
+      this.renderWorks();
+    }
 
-  const { users } = data;
-  if (!users.length) {
-    listBox.innerHTML = '<div class="empty">'
-      + (isFollowers ? '还没有粉丝。' : '还没有关注任何人。') + '</div>';
-    return;
-  }
-  listBox.textContent = '';
-  users.forEach((u) => listBox.appendChild(followRow(u)));
+    onPickAllChange() {
+      const sites = this.tag ? this.profile.sites.filter((s) => s.tag === this.tag) : this.profile.sites;
+      this.picked.clear();
+      if (this.pickAll.checked) sites.forEach((s) => this.picked.add(s.name));
+      this.renderWorks();
+    }
 
-  // 接口按关注时间倒序最多给 N 位；到顶就说清楚，别让人以为名单就这么多人
-  if (users.length >= data.limit) {
-    const more = document.createElement('div');
-    more.className = 'hint';
-    more.textContent = '只列出最近 ' + data.limit + ' 位。';
-    listBox.appendChild(more);
-  }
-}
+    async batchDelete() {
+      if (!this.picked.size) return;
+      if (!window.confirm('确定删除选中的 ' + this.picked.size + ' 个作品？删了就找不回来了。')) return;
+      // 逐个调已有的删除接口：中途失败也能知道哪些已经删掉了
+      const failed = [];
+      const done = [];
+      this.batchDeleteBtn.disabled = true;
+      for (const name of Array.from(this.picked)) {
+        const site = this.profile.sites.find((s) => s.name === name);
+        if (!site) { this.picked.delete(name); continue; }
+        try {
+          await MP.api(MP.siteApi(site), { method: 'DELETE' });
+          done.push(site);
+          this.picked.delete(name);
+        } catch {
+          failed.push(site.title || name);
+        }
+      }
+      this.batchDeleteBtn.disabled = false;
 
-// ---------------------------------------------------------------- 作品
+      if (done.length) {
+        done.forEach((site) => {
+          this.profile.sites = this.profile.sites.filter((s) => s !== site);
+        });
+        this.profile.stats.sites = Math.max(0, (this.profile.stats.sites || done.length) - done.length);
+        if (this.tag && !this.profile.sites.some((s) => s.tag === this.tag)) this.tag = '';
+        if (!this.profile.sites.length) this.selecting = false;
+        this.renderProfile();
+        this.renderChips();
+        this.renderWorks();
+      }
 
-function chip(label, active, onClick) {
-  const el = document.createElement('span');
-  el.className = 'chip' + (active ? ' active' : '');
-  el.textContent = label;
-  el.addEventListener('click', onClick);
-  return el;
-}
+      if (failed.length) MP.toast('删除失败：' + failed.join('、'));
+      else if (done.length) MP.toast('已删除 ' + done.length + ' 个作品');
+    }
 
-function renderChips() {
-  chipsBox.textContent = '';
-  const sites = profile.sites;
-  chipsBox.appendChild(chip('全部 ' + sites.length, tag === '', () => {
-    tag = ''; picked.clear(); renderChips(); renderWorks();
-  }));
-  MP.TAGS.forEach((t) => {
-    if (!t.key) return;
-    const count = sites.filter((s) => s.tag === t.key).length;
-    if (!count) return;
-    chipsBox.appendChild(chip(t.label + ' ' + count, tag === t.key, () => {
-      tag = t.key; picked.clear(); renderChips(); renderWorks();
-    }));
-  });
-}
+    // ---------------------------------------------------------------- 我的收藏
 
-function renderWorks() {
-  const sites = tag ? profile.sites.filter((s) => s.tag === tag) : profile.sites;
-  const isOwn = Boolean(me && me.id === profile.user.id);
-  if (!sites.length) {
-    // 筛选后可能一个都不剩，勾选集合要跟着清掉，避免对不存在的作品操作
-    picked.clear();
-    cardsBox.innerHTML = '<div class="empty" style="grid-column:1/-1">'
-      + (tag ? '这个标签下还没有页面。' : '还没有发布任何页面。') + '</div>';
-    syncWorksChrome();
-    renderPickBar(sites);
-    return;
-  }
-  // 自己的主页多一排「编辑 / 删除」，别人看到的是普通卡片
-  MP.renderCards(cardsBox, sites, isOwn ? { manage: true, onDelete: afterDelete } : undefined);
-  if (isOwn && selecting) mountPickers(sites);
-  syncWorksChrome();
-  renderPickBar(sites);
-}
+    async loadFavs() {
+      try {
+        const data = await MP.api('/api/favorites');
+        // 后端平铺返回，按 folder 字段分组
+        const map = new Map();
+        data.sites.forEach((s) => {
+          const name = s.folder || '默认收藏夹';
+          if (!map.has(name)) map.set(name, []);
+          map.get(name).push(s);
+        });
+        this.favFolders = [...map.entries()].map(([name, sites]) => ({ name, sites }));
+        if (!this.favFolders.length) this.favFolders = [{ name: '默认收藏夹', sites: [] }];
+        this.renderFavs();
+      } catch (err) {
+        this.favCardsBox.innerHTML = '<div class="empty">' + MP.esc(err.message) + '</div>';
+      }
+    }
 
-/** 切换「批量操作」入口和批量操作条：批量模式下才显示勾选框和工具栏。 */
-function syncWorksChrome() {
-  const isOwn = Boolean(profile && me && me.id === profile.user.id);
-  // 一个作品都没有时不给入口，省得点进去只有一个空态
-  const canSelect = isOwn && profile.sites.length > 0;
-  workOps.hidden = !canSelect || selecting;
-  selBar.hidden = !(canSelect && selecting);
-}
+    renderFavs() {
+      this.favChipsBox.textContent = '';
+      this.favFolders.forEach((f, i) => {
+        this.favChipsBox.appendChild(this.chip(f.name + ' ' + f.sites.length, this.favFolder === i, () => {
+          this.favFolder = i; this.renderFavs();
+        }));
+      });
+      const sites = this.favFolders[this.favFolder]?.sites ?? [];
+      if (!sites.length) {
+        this.favCardsBox.innerHTML = '<div class="empty" style="grid-column:1/-1">这个收藏夹还是空的。</div>';
+        return;
+      }
+      MP.renderCards(this.favCardsBox, sites);
+    }
 
-/** 刷新批量操作条：已选数量、全选状态、按钮可用性。 */
-function renderPickBar(sites) {
-  pickCount.textContent = '已选择 ' + picked.size + ' 个作品';
-  pickAll.checked = sites.length > 0 && picked.size === sites.length;
-  pickAll.indeterminate = picked.size > 0 && picked.size < sites.length;
-  pickAll.disabled = sites.length === 0;
-  batchDeleteBtn.disabled = picked.size === 0;
-}
+    // ---------------------------------------------------------------- Tab 切换
 
-/** 给卡片挂勾选框（renderCards 不支持扩展，渲染完再补）。 */
-function mountPickers(sites) {
-  const cards = cardsBox.querySelectorAll('.vcard');
-  sites.forEach((s, i) => {
-    const card = cards[i];
-    if (!card) return;
-    card.classList.toggle('picked', picked.has(s.name));
+    switchTab(e) {
+      const a = e.target.closest('a[data-tab]');
+      if (!a || a.hidden) return;
+      document.querySelectorAll('#utabs a').forEach((x) => x.classList.toggle('on', x === a));
+      const tab = a.dataset.tab;
+      document.getElementById('tabWorks').hidden = tab !== 'works';
+      document.getElementById('tabFavs').hidden = tab !== 'favs';
+      document.getElementById('tabAbout').hidden = tab !== 'about';
+      if (tab === 'favs' && !this.favFolders.length) this.loadFavs();
+    }
 
-    const label = document.createElement('label');
-    label.className = 'pick';
-    label.title = '选中后可批量删除';
-    const box = document.createElement('input');
-    box.type = 'checkbox';
-    box.checked = picked.has(s.name);
-    box.addEventListener('change', () => {
-      if (box.checked) picked.add(s.name);
-      else picked.delete(s.name);
-      card.classList.toggle('picked', box.checked);
-      renderPickBar(sites);
-    });
-    label.appendChild(box);
-    card.appendChild(label);
-  });
-}
+    // ---------------------------------------------------------------- 启动
 
-/** 删除成功后本地同步：列表、作品数、标签筛选一起刷新，不重新请求接口。 */
-function afterDelete(site) {
-  profile.sites = profile.sites.filter((s) => s !== site);
-  profile.stats.sites = Math.max(0, (profile.stats.sites || 1) - 1);
-  picked.delete(site.name);
-  // 当前筛选的标签下已经没有作品了就退回「全部」
-  if (tag && !profile.sites.some((s) => s.tag === tag)) tag = '';
-  renderProfile();
-  renderChips();
-  renderWorks();
-}
+    async start() {
+      this.me = await MP.me();
 
-// ---------------------------------------------------------------- 作品批量操作
+      try {
+        this.profile = await MP.api('/api/u/' + encodeURIComponent(this.username) + '/profile');
+      } catch (err) {
+        this.notFoundBox.hidden = false;
+        return;
+      }
 
-document.getElementById('selectBtn').addEventListener('click', () => {
-  selecting = true;
-  picked.clear();
-  renderWorks();
-  MP.toast('勾选要删除的作品，或点「全选」');
-});
-
-document.getElementById('doneBtn').addEventListener('click', () => {
-  selecting = false;
-  picked.clear();
-  renderWorks();
-});
-
-pickAll.addEventListener('change', () => {
-  const sites = tag ? profile.sites.filter((s) => s.tag === tag) : profile.sites;
-  picked.clear();
-  if (pickAll.checked) sites.forEach((s) => picked.add(s.name));
-  renderWorks();
-});
-
-batchDeleteBtn.addEventListener('click', async () => {
-  if (!picked.size) return;
-  if (!window.confirm('确定删除选中的 ' + picked.size + ' 个作品？删了就找不回来了。')) return;
-  // 逐个调已有的删除接口：中途失败也能知道哪些已经删掉了
-  const failed = [];
-  const done = [];
-  batchDeleteBtn.disabled = true;
-  for (const name of Array.from(picked)) {
-    const site = profile.sites.find((s) => s.name === name);
-    if (!site) { picked.delete(name); continue; }
-    try {
-      await MP.api(MP.siteApi(site), { method: 'DELETE' });
-      done.push(site);
-      picked.delete(name);
-    } catch {
-      failed.push(site.title || name);
+      this.pageBox.hidden = false;
+      this.renderProfile();
+      this.renderChips();
+      this.renderWorks();
     }
   }
-  batchDeleteBtn.disabled = false;
 
-  if (done.length) {
-    done.forEach((site) => {
-      profile.sites = profile.sites.filter((s) => s !== site);
-    });
-    profile.stats.sites = Math.max(0, (profile.stats.sites || done.length) - done.length);
-    if (tag && !profile.sites.some((s) => s.tag === tag)) tag = '';
-    if (!profile.sites.length) selecting = false;
-    renderProfile();
-    renderChips();
-    renderWorks();
-  }
+  // ---------------------------------------------------------------- 启动
 
-  if (failed.length) MP.toast('删除失败：' + failed.join('、'));
-  else if (done.length) MP.toast('已删除 ' + done.length + ' 个作品');
-});
-
-// ---------------------------------------------------------------- 我的收藏
-
-async function loadFavs() {
-  try {
-    const data = await MP.api('/api/favorites');
-    // 后端平铺返回，按 folder 字段分组
-    const map = new Map();
-    data.sites.forEach((s) => {
-      const name = s.folder || '默认收藏夹';
-      if (!map.has(name)) map.set(name, []);
-      map.get(name).push(s);
-    });
-    favFolders = [...map.entries()].map(([name, sites]) => ({ name, sites }));
-    if (!favFolders.length) favFolders = [{ name: '默认收藏夹', sites: [] }];
-    renderFavs();
-  } catch (err) {
-    favCardsBox.innerHTML = '<div class="empty">' + MP.esc(err.message) + '</div>';
-  }
-}
-
-function renderFavs() {
-  favChipsBox.textContent = '';
-  favFolders.forEach((f, i) => {
-    favChipsBox.appendChild(chip(f.name + ' ' + f.sites.length, favFolder === i, () => {
-      favFolder = i; renderFavs();
-    }));
-  });
-  const sites = favFolders[favFolder]?.sites ?? [];
-  if (!sites.length) {
-    favCardsBox.innerHTML = '<div class="empty" style="grid-column:1/-1">这个收藏夹还是空的。</div>';
-    return;
-  }
-  MP.renderCards(favCardsBox, sites);
-}
-
-// ---------------------------------------------------------------- Tab 切换
-
-document.getElementById('utabs').addEventListener('click', (e) => {
-  const a = e.target.closest('a[data-tab]');
-  if (!a || a.hidden) return;
-  document.querySelectorAll('#utabs a').forEach((x) => x.classList.toggle('on', x === a));
-  const tab = a.dataset.tab;
-  document.getElementById('tabWorks').hidden = tab !== 'works';
-  document.getElementById('tabFavs').hidden = tab !== 'favs';
-  document.getElementById('tabAbout').hidden = tab !== 'about';
-  if (tab === 'favs' && !favFolders.length) loadFavs();
-});
-
-// ---------------------------------------------------------------- 启动
-
-(async () => {
-  me = await MP.me();
-
-  try {
-    profile = await MP.api('/api/u/' + encodeURIComponent(USERNAME) + '/profile');
-  } catch (err) {
-    notFoundBox.hidden = false;
-    return;
-  }
-
-  pageBox.hidden = false;
-  renderProfile();
-  renderChips();
-  renderWorks();
+  new UserProfilePage().init();
 })();
 </script>
 </body>

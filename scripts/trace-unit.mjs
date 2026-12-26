@@ -1,6 +1,6 @@
 // deriveTrace 的行为验证：给固定事件序列，断言视图输出。
 // 纯函数，不连数据库、不起服务，所以可以在本地直接跑。
-import { normalizeEvents, deriveTrace } from '../lib/agent/trace.js';
+import { traceService } from '../lib/agent/trace.js';
 
 let pass = 0;
 let fail = 0;
@@ -45,7 +45,7 @@ const v2 = [
   { type: 'turn_end', turn: 1, reason: { kind: 'done', steps: 2 }, at: 1770 },
 ];
 
-const view = deriveTrace(v2, { status: 'done', text: '改好了' });
+const view = traceService.deriveTrace(v2, { status: 'done', text: '改好了' });
 
 check('轮数', view.turns.length, 1);
 check('第1轮的步数', view.turns[0].steps.length, 2);
@@ -80,7 +80,7 @@ const v1 = [
   { type: 'step_end', step: 1, ms: 40, at: 140 },
 ];
 
-const v1view = deriveTrace(v1, { status: 'done' });
+const v1view = traceService.deriveTrace(v1, { status: 'done' });
 
 check('v1 思考取最长快照', v1view.turns[0].steps[0].reasoning, '思考A思考B');
 check('v1 工具仍能读到', v1view.totals.toolCount, 1);
@@ -107,7 +107,7 @@ const order = [
   { type: 'turn_end', turn: 2, reason: { kind: 'done' }, at: 2040 },
 ];
 
-const ov = deriveTrace(order, { status: 'done' });
+const ov = traceService.deriveTrace(order, { status: 'done' });
 check('两轮分开', ov.turns.length, 2);
 check('第1轮只有一个思考', ov.turns[0].steps[0].reasoning, '第一轮的想法');
 check('第2轮的思考属于第2轮', ov.turns[1].steps[0].reasoning, '第二轮的想法');
@@ -128,7 +128,7 @@ const failed = [
   { type: 'turn_end', turn: 1, reason: { kind: 'error', error: { code: 'LLM', message: 'x' } }, at: 130 },
 ];
 
-const fv = deriveTrace(failed, { status: 'failed' });
+const fv = traceService.deriveTrace(failed, { status: 'failed' });
 check('失败数', fv.totals.failCount, 1);
 check('失败工具的 error 保留', fv.turns[0].steps[0].tools[0].error, '路径不合法');
 check('family: error 有这条', fv.families.error.length, 1);
@@ -140,7 +140,7 @@ const running = [
   { type: 'llm_start', step: 1, at: 110 },
   { type: 'tool_start', name: 'read_file', path: 'index.html', step: 1, at: 120 },
 ];
-const rv = deriveTrace(running, { status: 'running' });
+const rv = traceService.deriveTrace(running, { status: 'running' });
 check('运行中 currentAction', rv.currentAction, '正在读取 index.html…');
 checkTrue('运行中 running=true', rv.running === true);
 
@@ -149,12 +149,12 @@ checkTrue('运行中 running=true', rv.running === true);
    ================================================================ */
 console.log('\n[5] 空输入与脏数据');
 
-const empty = deriveTrace([], { status: 'done' });
+const empty = traceService.deriveTrace([], { status: 'done' });
 check('空事件 → 0 轮', empty.turns.length, 0);
 check('空事件 → 0 工具', empty.totals.toolCount, 0);
 checkTrue('空事件不抛错', true);
 
-const dirty = deriveTrace([
+const dirty = traceService.deriveTrace([
   null,
   undefined,
   { type: 'unknown_type', foo: 1 },
@@ -170,11 +170,11 @@ check('脏数据 → error family', dirty.families.error.length, 1);
    ================================================================ */
 console.log('\n[6] normalizeEvents 幂等与 seq');
 
-const once = normalizeEvents(v2);
-const twice = normalizeEvents(once);
+const once = traceService.normalizeEvents(v2);
+const twice = traceService.normalizeEvents(once);
 check('归一化两次结果一致', once, twice);
 check('seq 从 1 开始连续', once.map((e) => e.seq).slice(0, 4), [1, 2, 3, 4]);
-check('未知类型被丢弃', normalizeEvents([{ type: 'whatever' }]).length, 0);
+check('未知类型被丢弃', traceService.normalizeEvents([{ type: 'whatever' }]).length, 0);
 
 /* ================================================================
    结果

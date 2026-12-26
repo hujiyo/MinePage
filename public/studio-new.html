@@ -50,397 +50,410 @@
 <script src="/_assets/app.js"></script>
 <script src="/_assets/studio.js"></script>
 <script>
-let USERNAME = '';
-let DRAFTS = 0;
-let MAXD = 20;
-let sending = false;
+class StudioNewPage {
+  constructor() {
+    this.USERNAME = '';
+    this.DRAFTS = 0;
+    this.MAXD = 20;
+    this.sending = false;
 
-// 模型 / 模式：这一页还没有会话，选择先记在本地，进工作区后套到新会话上
-let MODELS = [];
-let MODES = [];
-let DEFAULT_MODEL = '';
-let pickedModel = '';
-let pickedMode = 'code';
+    // 模型 / 模式：这一页还没有会话，选择先记在本地，进工作区后套到新会话上
+    this.MODELS = [];
+    this.MODES = [];
+    this.DEFAULT_MODEL = '';
+    this.pickedModel = '';
+    this.pickedMode = 'code';
 
-const prompt = document.getElementById('prompt');
-const send = document.getElementById('send');
-const err = document.getElementById('err');
-const qHint = document.getElementById('qHint');
-const modelPick = document.getElementById('modelPick');
-const modelPickLabel = document.getElementById('modelPickLabel');
-const modePick = document.getElementById('modePick');
-const modePickLabel = document.getElementById('modePickLabel');
-const attachBar = document.getElementById('attachBar');
-const attachList = document.getElementById('attachList');
-const attachHint = document.getElementById('attachHint');
-const plus = document.getElementById('plus');
-const filePick = document.getElementById('filePick');
+    this.prompt = document.getElementById('prompt');
+    this.send = document.getElementById('send');
+    this.err = document.getElementById('err');
+    this.qHint = document.getElementById('qHint');
+    this.modelPick = document.getElementById('modelPick');
+    this.modelPickLabel = document.getElementById('modelPickLabel');
+    this.modePick = document.getElementById('modePick');
+    this.modePickLabel = document.getElementById('modePickLabel');
+    this.attachBar = document.getElementById('attachBar');
+    this.attachList = document.getElementById('attachList');
+    this.attachHint = document.getElementById('attachHint');
+    this.plus = document.getElementById('plus');
+    this.filePick = document.getElementById('filePick');
 
-MP.topbar({ active: 'create' });
-MP.autoGrow(prompt);
+    // 模型/模式选择存在 localStorage：下次进来还是上次那个，不用每次重选
+    this.PREF_KEY = 'mp.agentPrefs';
 
-function showErr(msg) {
-  err.hidden = false;
-  err.textContent = msg;
-}
-function clearErr() { err.hidden = true; err.textContent = ''; }
+    // 这一页还没建草稿，图片先留在内存里（File 对象没法进 sessionStorage）。
+    // 点发送时：建草稿 → 传图拿 id → 把 id 塞 sessionStorage → 跳工作区。
+    this.PENDING_IMAGES = [];
+    this.MAX_IMAGES = 6;
+    this.MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+    this.OK_IMAGE_TYPES = /^image\/(png|jpeg|webp)$/;
 
-/* ---------------------------------------------------------------- 偏好记忆 */
-
-// 模型/模式选择存在 localStorage：下次进来还是上次那个，不用每次重选
-const PREF_KEY = 'mp.agentPrefs';
-
-function loadPrefs() {
-  try {
-    const p = JSON.parse(localStorage.getItem(PREF_KEY) || '{}');
-    if (p.model) pickedModel = p.model;
-    if (p.mode) pickedMode = p.mode;
-  } catch { /* 存坏了就当没存 */ }
-}
-
-function savePrefs() {
-  try {
-    localStorage.setItem(PREF_KEY, JSON.stringify({ model: pickedModel, mode: pickedMode }));
-  } catch { /* 隐私模式下写不进去，忽略 */ }
-}
-
-/* ---------------------------------------------------------------- 模型 / 模式 */
-
-async function loadAgentOptions() {
-  try {
-    const data = await MP.api('/api/agent/tools');
-    MODELS = data.models || [];
-    MODES = data.modes || [];
-    DEFAULT_MODEL = data.defaultModel || '';
-  } catch {
-    MODELS = [];
-    MODES = [];
-    DEFAULT_MODEL = '';
-  }
-  // 存的模型可能已经下架了，回退到当前可用的
-  if (!MODELS.some((m) => m.id === pickedModel && m.ready)) {
-    pickedModel = DEFAULT_MODEL || ((MODELS.find((m) => m.ready) || {}).id || '');
-  }
-  if (!MODES.some((m) => m.id === pickedMode)) pickedMode = 'code';
-  syncPicks();
-}
-
-function syncPicks() {
-  const m = MODELS.find((x) => x.id === pickedModel);
-
-  if (!m) {
-    modelPickLabel.textContent = '未接模型';
-    modelPick.title = '服务器还没配置模型，先在环境变量里加 LLM_API_KEY';
-    modelPick.classList.add('off');
-    modelPick.disabled = true;
-  } else {
-    modelPickLabel.textContent = m.label;
-    modelPick.title = `${m.provider} / ${m.model}`;
-    modelPick.classList.remove('off');
-    modelPick.disabled = false;
+    // 拖文件进来
+    this.boxEl = document.querySelector('.newBox');
   }
 
-  const modeInfo = MODES.find((x) => x.id === pickedMode);
-  modePickLabel.textContent = modeInfo ? modeInfo.label : '编码';
-  modePick.title = modeInfo ? modeInfo.hint : '可以读写文件';
-  modePick.classList.toggle('isChat', pickedMode === 'chat');
-}
-
-modelPick.addEventListener('click', (e) => {
-  e.stopPropagation();
-  if (modelPick.disabled) return;
-
-  const usable = MODELS.filter((m) => m.ready && m.supportsTools);
-  if (!usable.length) {
-    MP.alert('清单里的模型都缺 Key 或不支持工具调用');
-    return;
+  showErr(msg) {
+    this.err.hidden = false;
+    this.err.textContent = msg;
   }
 
-  MP.openListSheet(modelPick, {
-    items: usable.map((m) => ({
-      value: m.id,
-      label: m.label,
-      hint: m.hint,
-      tags: m.supportsVision ? ['能看图'] : [],
-      active: m.id === pickedModel,
-    })),
-    onPick: (id) => {
-      pickedModel = id;
-      savePrefs();
-      syncPicks();
-    },
-  });
-});
-
-modePick.addEventListener('click', (e) => {
-  e.stopPropagation();
-  MP.openListSheet(modePick, {
-    items: MODES.map((m) => ({
-      value: m.id,
-      label: m.label,
-      hint: m.hint,
-      active: m.id === pickedMode,
-    })),
-    onPick: (id) => {
-      pickedMode = id;
-      savePrefs();
-      syncPicks();
-    },
-  });
-});
-
-/* ---------------------------------------------------------------- 图片附件 */
-
-// 这一页还没建草稿，图片先留在内存里（File 对象没法进 sessionStorage）。
-// 点发送时：建草稿 → 传图拿 id → 把 id 塞 sessionStorage → 跳工作区。
-let PENDING_IMAGES = [];
-const MAX_IMAGES = 6;
-const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
-const OK_IMAGE_TYPES = /^image\/(png|jpeg|webp)$/;
-
-function formatSize(n) {
-  return MP.formatBytes(n);
-}
-
-function renderAttachBar() {
-  attachList.textContent = '';
-  const n = PENDING_IMAGES.length;
-  if (!n) {
-    attachBar.hidden = true;
-    attachHint.textContent = '';
-    return;
+  clearErr() {
+    this.err.hidden = true;
+    this.err.textContent = '';
   }
-  attachBar.hidden = false;
 
-  PENDING_IMAGES.forEach((img, i) => {
-    const box = document.createElement('div');
-    box.className = 'wsAttach';
-    box.title = img.compressed
-      ? `${MP.formatBytes(img.originalBytes)} → ${MP.formatBytes(img.size)}（已自动压缩）`
-      : `${img.file.type} · ${MP.formatBytes(img.file.size)}`;
+  /* ---------------------------------------------------------------- 偏好记忆 */
 
-    const el = document.createElement('img');
-    el.src = img.url;
-    el.alt = '待发送图片';
-    // 点缩略图看大图（和在对话栏里点已发出的图是同一个浮层）。
-    // 压缩信息只放在 title 里，不在图上贴「压」字 —— 那个角标会挡住缩略图。
-    el.addEventListener('click', () => MP.viewImage(img.url));
-    box.appendChild(el);
+  loadPrefs() {
+    try {
+      const p = JSON.parse(localStorage.getItem(this.PREF_KEY) || '{}');
+      if (p.model) this.pickedModel = p.model;
+      if (p.mode) this.pickedMode = p.mode;
+    } catch { /* 存坏了就当没存 */ }
+  }
 
-    const del = document.createElement('button');
-    del.type = 'button';
-    del.className = 'wsAttachDel';
-    del.textContent = '×';
-    del.title = '移除这张图';
-    del.addEventListener('click', (e) => {
-      e.stopPropagation();     // 别让删除的点击冒泡去弹大图
-      removeImage(i);
+  savePrefs() {
+    try {
+      localStorage.setItem(this.PREF_KEY, JSON.stringify({ model: this.pickedModel, mode: this.pickedMode }));
+    } catch { /* 隐私模式下写不进去，忽略 */ }
+  }
+
+  /* ---------------------------------------------------------------- 模型 / 模式 */
+
+  async loadAgentOptions() {
+    try {
+      const data = await MP.api('/api/agent/tools');
+      this.MODELS = data.models || [];
+      this.MODES = data.modes || [];
+      this.DEFAULT_MODEL = data.defaultModel || '';
+    } catch {
+      this.MODELS = [];
+      this.MODES = [];
+      this.DEFAULT_MODEL = '';
+    }
+    // 存的模型可能已经下架了，回退到当前可用的
+    if (!this.MODELS.some((m) => m.id === this.pickedModel && m.ready)) {
+      this.pickedModel = this.DEFAULT_MODEL || ((this.MODELS.find((m) => m.ready) || {}).id || '');
+    }
+    if (!this.MODES.some((m) => m.id === this.pickedMode)) this.pickedMode = 'code';
+    this.syncPicks();
+  }
+
+  syncPicks() {
+    const m = this.MODELS.find((x) => x.id === this.pickedModel);
+
+    if (!m) {
+      this.modelPickLabel.textContent = '未接模型';
+      this.modelPick.title = '服务器还没配置模型，先在环境变量里加 LLM_API_KEY';
+      this.modelPick.classList.add('off');
+      this.modelPick.disabled = true;
+    } else {
+      this.modelPickLabel.textContent = m.label;
+      this.modelPick.title = `${m.provider} / ${m.model}`;
+      this.modelPick.classList.remove('off');
+      this.modelPick.disabled = false;
+    }
+
+    const modeInfo = this.MODES.find((x) => x.id === this.pickedMode);
+    this.modePickLabel.textContent = modeInfo ? modeInfo.label : '编码';
+    this.modePick.title = modeInfo ? modeInfo.hint : '可以读写文件';
+    this.modePick.classList.toggle('isChat', this.pickedMode === 'chat');
+  }
+
+  /* ---------------------------------------------------------------- 图片附件 */
+
+  formatSize(n) {
+    return MP.formatBytes(n);
+  }
+
+  renderAttachBar() {
+    this.attachList.textContent = '';
+    const n = this.PENDING_IMAGES.length;
+    if (!n) {
+      this.attachBar.hidden = true;
+      this.attachHint.textContent = '';
+      return;
+    }
+    this.attachBar.hidden = false;
+
+    this.PENDING_IMAGES.forEach((img, i) => {
+      const box = document.createElement('div');
+      box.className = 'wsAttach';
+      box.title = img.compressed
+        ? `${MP.formatBytes(img.originalBytes)} → ${MP.formatBytes(img.size)}（已自动压缩）`
+        : `${img.file.type} · ${MP.formatBytes(img.file.size)}`;
+
+      const el = document.createElement('img');
+      el.src = img.url;
+      el.alt = '待发送图片';
+      // 点缩略图看大图（和在对话栏里点已发出的图是同一个浮层）。
+      // 压缩信息只放在 title 里，不在图上贴「压」字 —— 那个角标会挡住缩略图。
+      el.addEventListener('click', () => MP.viewImage(img.url));
+      box.appendChild(el);
+
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'wsAttachDel';
+      del.textContent = '×';
+      del.title = '移除这张图';
+      del.addEventListener('click', (e) => {
+        e.stopPropagation();     // 别让删除的点击冒泡去弹大图
+        this.removeImage(i);
+      });
+      box.appendChild(del);
+
+      this.attachList.appendChild(box);
     });
-    box.appendChild(del);
 
-    attachList.appendChild(box);
-  });
-
-  const m = MODELS.find((x) => x.id === pickedModel);
-  if (m && !m.supportsVision) {
-    attachHint.textContent = `${m.label} 看不了图片，换一个能看图的模型`;
-    attachHint.classList.add('warn');
-  } else {
-    // 只显示张数；体积/压缩信息在缩略图的悬停提示里
-    attachHint.textContent = `${n}/${MAX_IMAGES} 张`;
-    attachHint.classList.remove('warn');
+    const m = this.MODELS.find((x) => x.id === this.pickedModel);
+    if (m && !m.supportsVision) {
+      this.attachHint.textContent = `${m.label} 看不了图片，换一个能看图的模型`;
+      this.attachHint.classList.add('warn');
+    } else {
+      // 只显示张数；体积/压缩信息在缩略图的悬停提示里
+      this.attachHint.textContent = `${n}/${this.MAX_IMAGES} 张`;
+      this.attachHint.classList.remove('warn');
+    }
   }
-}
 
-function removeImage(index) {
-  const [gone] = PENDING_IMAGES.splice(index, 1);
-  if (gone && gone.url) URL.revokeObjectURL(gone.url);
-  renderAttachBar();
-}
-
-function clearImages() {
-  PENDING_IMAGES.forEach((img) => { if (img.url) URL.revokeObjectURL(img.url); });
-  PENDING_IMAGES = [];
-  renderAttachBar();
-}
-
-/**
- * 加一张图：先在浏览器里归一化（长边 2048 / JPEG 0.9），再挂着等提交时上传。
- * 这一页还没建草稿，所以只压不上传 —— 附件要挂在站点上，得先有草稿。
- */
-async function addImage(file) {
-  if (!file) return;
-  if (PENDING_IMAGES.length >= MAX_IMAGES) {
-    showErr(`最多 ${MAX_IMAGES} 张图`);
-    return;
+  removeImage(index) {
+    const [gone] = this.PENDING_IMAGES.splice(index, 1);
+    if (gone && gone.url) URL.revokeObjectURL(gone.url);
+    this.renderAttachBar();
   }
-  if (!OK_IMAGE_TYPES.test(file.type)) {
-    showErr('只支持 PNG / JPEG / WEBP（不支持 GIF）');
-    return;
-  }
-  if (file.size > MAX_IMAGE_BYTES) {
-    showErr(`图片太大，单张上限 ${MAX_IMAGE_BYTES / 1024 / 1024} MB`);
-    return;
-  }
-  clearErr();
 
-  try {
-    const norm = await MP.normalizeImage(file);
-    PENDING_IMAGES.push({
-      file: norm.blob,
-      originalBytes: norm.originalBytes,
-      size: norm.bytes,
-      compressed: norm.changed,
-      url: URL.createObjectURL(norm.blob),
-    });
-    renderAttachBar();
-  } catch (e) {
-    showErr(e.message || '这张图打不开，换一张试试');
+  clearImages() {
+    this.PENDING_IMAGES.forEach((img) => { if (img.url) URL.revokeObjectURL(img.url); });
+    this.PENDING_IMAGES = [];
+    this.renderAttachBar();
   }
-}
 
-function addImageFiles(files) {
-  const list = [...(files || [])].filter((f) => f && /^image\//.test(f.type));
-  if (!list.length) return false;
-  const room = MAX_IMAGES - PENDING_IMAGES.length;
-  if (room <= 0) {
-    showErr(`最多 ${MAX_IMAGES} 张图`);
+  /**
+   * 加一张图：先在浏览器里归一化（长边 2048 / JPEG 0.9），再挂着等提交时上传。
+   * 这一页还没建草稿，所以只压不上传 —— 附件要挂在站点上，得先有草稿。
+   */
+  async addImage(file) {
+    if (!file) return;
+    if (this.PENDING_IMAGES.length >= this.MAX_IMAGES) {
+      this.showErr(`最多 ${this.MAX_IMAGES} 张图`);
+      return;
+    }
+    if (!this.OK_IMAGE_TYPES.test(file.type)) {
+      this.showErr('只支持 PNG / JPEG / WEBP（不支持 GIF）');
+      return;
+    }
+    if (file.size > this.MAX_IMAGE_BYTES) {
+      this.showErr(`图片太大，单张上限 ${this.MAX_IMAGE_BYTES / 1024 / 1024} MB`);
+      return;
+    }
+    this.clearErr();
+
+    try {
+      const norm = await MP.normalizeImage(file);
+      this.PENDING_IMAGES.push({
+        file: norm.blob,
+        originalBytes: norm.originalBytes,
+        size: norm.bytes,
+        compressed: norm.changed,
+        url: URL.createObjectURL(norm.blob),
+      });
+      this.renderAttachBar();
+    } catch (e) {
+      this.showErr(e.message || '这张图打不开，换一张试试');
+    }
+  }
+
+  addImageFiles(files) {
+    const list = [...(files || [])].filter((f) => f && /^image\//.test(f.type));
+    if (!list.length) return false;
+    const room = this.MAX_IMAGES - this.PENDING_IMAGES.length;
+    if (room <= 0) {
+      this.showErr(`最多 ${this.MAX_IMAGES} 张图`);
+      return true;
+    }
+    list.slice(0, room).forEach((f) => this.addImage(f));
     return true;
   }
-  list.slice(0, room).forEach(addImage);
-  return true;
-}
 
-plus.addEventListener('click', () => filePick.click());
-filePick.addEventListener('change', () => {
-  addImageFiles(filePick.files);
-  filePick.value = '';
-});
+  /* ---------------------------------------------------------------- 启动 & 提交 */
 
-prompt.addEventListener('paste', (e) => {
-  const items = e.clipboardData?.items;
-  if (!items) return;
-  const files = [];
-  for (const item of items) {
-    if (item.kind === 'file' && /^image\//.test(item.type)) {
-      const f = item.getAsFile();
-      if (f) files.push(f);
+  /** 读用户名与草稿余量；未登录直接去登录页。 */
+  async boot() {
+    const me = await MP.me();
+    if (!me) {
+      location.href = '/login?next=' + encodeURIComponent('/new');
+      return;
+    }
+    try {
+      const data = await MP.api('/api/sites');
+      this.USERNAME = data.username || me.username;
+      this.DRAFTS = (data.drafts || []).length;
+      this.MAXD = data.maxDrafts || 20;
+      this.qHint.textContent = '草稿 ' + this.DRAFTS + ' / ' + this.MAXD;
+    } catch (e) {
+      this.USERNAME = me.username;
     }
   }
-  if (files.length) {
-    e.preventDefault();
-    addImageFiles(files);
+
+  /**
+   * 第一条消息：建草稿 → 传图（如果有）→ 把文字和附件 id 记在 sessionStorage → 跳工作区。
+   * 图片必须在这之后传：附件是挂在某个站点上的，得先有草稿才有地方放。
+   */
+  async submit() {
+    if (this.sending) return;
+    this.clearErr();
+    const text = this.prompt.value.trim();
+    // 只有图没有文字也算合法
+    if (!text && !this.PENDING_IMAGES.length) { this.showErr('先说点什么'); this.prompt.focus(); return; }
+    if (!this.USERNAME) { this.showErr('还没拿到用户名，稍等一下'); await this.boot(); return; }
+    if (this.DRAFTS >= this.MAXD) { this.showErr('草稿已经有 ' + this.MAXD + ' 个了，先去创作页发布或删掉一些'); return; }
+
+    this.sending = true;
+    this.send.disabled = true;
+    this.prompt.readOnly = true;
+    this.send.classList.add('busy');
+
+    try {
+      const data = await MP.createDraft();
+      const site = data.site;
+      const sitePath = MP.siteApiOf(this.USERNAME, site.name, '');
+
+      // 传图：一张失败就整条不发，避免发出一条「少一张图」的消息。
+      // 这里传的已经是归一化后的小图（长边 2048 / JPEG 0.9），不是原图。
+      const ids = [];
+      for (const img of this.PENDING_IMAGES) {
+        const buf = await img.file.arrayBuffer();
+        const res = await fetch(sitePath + '/attachments', {
+          method: 'POST',
+          headers: { 'content-type': img.file.type || 'image/jpeg' },
+          body: buf,
+          credentials: 'same-origin',
+        });
+        const upload = await res.json().catch(() => ({}));
+        if (!res.ok || !upload.ok) throw new Error(upload.message || '图片上传失败');
+        ids.push(upload.attachment.id);
+      }
+
+      sessionStorage.setItem('mp:firstMessage:' + site.name, text);
+      if (ids.length) sessionStorage.setItem('mp:firstAttach:' + site.name, JSON.stringify(ids));
+      // 模型/模式偏好带过去，工作区建默认会话时用
+      sessionStorage.setItem('mp:firstPrefs:' + site.name, JSON.stringify({
+        model: this.pickedModel,
+        mode: this.pickedMode,
+      }));
+
+      this.clearImages();
+      location.href = '/workspace/' + encodeURIComponent(site.name);
+    } catch (e) {
+      this.sending = false;
+      this.send.disabled = false;
+      this.prompt.readOnly = false;
+      this.send.classList.remove('busy');
+      this.showErr(e.message || '没能建出草稿');
+    }
   }
-});
 
-// 拖文件进来
-const boxEl = document.querySelector('.newBox');
-boxEl.addEventListener('dragover', (e) => {
-  if (![...(e.dataTransfer?.types || [])].includes('Files')) return;
-  e.preventDefault();
-  boxEl.classList.add('dragOver');
-});
-boxEl.addEventListener('dragleave', (e) => {
-  if (e.relatedTarget && boxEl.contains(e.relatedTarget)) return;
-  boxEl.classList.remove('dragOver');
-});
-boxEl.addEventListener('drop', (e) => {
-  boxEl.classList.remove('dragOver');
-  if (!e.dataTransfer?.files?.length) return;
-  e.preventDefault();
-  addImageFiles(e.dataTransfer.files);
-});
+  init() {
+    MP.topbar({ active: 'create' });
+    MP.autoGrow(this.prompt);
 
-/* ---------------------------------------------------------------- 启动 & 提交 */
+    this.modelPick.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (this.modelPick.disabled) return;
 
-/** 读用户名与草稿余量；未登录直接去登录页。 */
-async function boot() {
-  const me = await MP.me();
-  if (!me) {
-    location.href = '/login?next=' + encodeURIComponent('/new');
-    return;
-  }
-  try {
-    const data = await MP.api('/api/sites');
-    USERNAME = data.username || me.username;
-    DRAFTS = (data.drafts || []).length;
-    MAXD = data.maxDrafts || 20;
-    qHint.textContent = '草稿 ' + DRAFTS + ' / ' + MAXD;
-  } catch (e) {
-    USERNAME = me.username;
-  }
-}
+      const usable = this.MODELS.filter((m) => m.ready && m.supportsTools);
+      if (!usable.length) {
+        MP.alert('清单里的模型都缺 Key 或不支持工具调用');
+        return;
+      }
 
-/**
- * 第一条消息：建草稿 → 传图（如果有）→ 把文字和附件 id 记在 sessionStorage → 跳工作区。
- * 图片必须在这之后传：附件是挂在某个站点上的，得先有草稿才有地方放。
- */
-async function submit() {
-  if (sending) return;
-  clearErr();
-  const text = prompt.value.trim();
-  // 只有图没有文字也算合法
-  if (!text && !PENDING_IMAGES.length) { showErr('先说点什么'); prompt.focus(); return; }
-  if (!USERNAME) { showErr('还没拿到用户名，稍等一下'); await boot(); return; }
-  if (DRAFTS >= MAXD) { showErr('草稿已经有 ' + MAXD + ' 个了，先去创作页发布或删掉一些'); return; }
-
-  sending = true;
-  send.disabled = true;
-  prompt.readOnly = true;
-  send.classList.add('busy');
-
-  try {
-    const data = await MP.createDraft();
-    const site = data.site;
-    const sitePath = MP.siteApiOf(USERNAME, site.name, '');
-
-    // 传图：一张失败就整条不发，避免发出一条「少一张图」的消息。
-    // 这里传的已经是归一化后的小图（长边 2048 / JPEG 0.9），不是原图。
-    const ids = [];
-    for (const img of PENDING_IMAGES) {
-      const buf = await img.file.arrayBuffer();
-      const res = await fetch(sitePath + '/attachments', {
-        method: 'POST',
-        headers: { 'content-type': img.file.type || 'image/jpeg' },
-        body: buf,
-        credentials: 'same-origin',
+      MP.openListSheet(this.modelPick, {
+        items: usable.map((m) => ({
+          value: m.id,
+          label: m.label,
+          hint: m.hint,
+          tags: m.supportsVision ? ['能看图'] : [],
+          active: m.id === this.pickedModel,
+        })),
+        onPick: (id) => {
+          this.pickedModel = id;
+          this.savePrefs();
+          this.syncPicks();
+        },
       });
-      const upload = await res.json().catch(() => ({}));
-      if (!res.ok || !upload.ok) throw new Error(upload.message || '图片上传失败');
-      ids.push(upload.attachment.id);
-    }
+    });
 
-    sessionStorage.setItem('mp:firstMessage:' + site.name, text);
-    if (ids.length) sessionStorage.setItem('mp:firstAttach:' + site.name, JSON.stringify(ids));
-    // 模型/模式偏好带过去，工作区建默认会话时用
-    sessionStorage.setItem('mp:firstPrefs:' + site.name, JSON.stringify({
-      model: pickedModel,
-      mode: pickedMode,
-    }));
+    this.modePick.addEventListener('click', (e) => {
+      e.stopPropagation();
+      MP.openListSheet(this.modePick, {
+        items: this.MODES.map((m) => ({
+          value: m.id,
+          label: m.label,
+          hint: m.hint,
+          active: m.id === this.pickedMode,
+        })),
+        onPick: (id) => {
+          this.pickedMode = id;
+          this.savePrefs();
+          this.syncPicks();
+        },
+      });
+    });
 
-    clearImages();
-    location.href = '/workspace/' + encodeURIComponent(site.name);
-  } catch (e) {
-    sending = false;
-    send.disabled = false;
-    prompt.readOnly = false;
-    send.classList.remove('busy');
-    showErr(e.message || '没能建出草稿');
+    this.plus.addEventListener('click', () => this.filePick.click());
+    this.filePick.addEventListener('change', () => {
+      this.addImageFiles(this.filePick.files);
+      this.filePick.value = '';
+    });
+
+    this.prompt.addEventListener('paste', (e) => {
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      const files = [];
+      for (const item of items) {
+        if (item.kind === 'file' && /^image\//.test(item.type)) {
+          const f = item.getAsFile();
+          if (f) files.push(f);
+        }
+      }
+      if (files.length) {
+        e.preventDefault();
+        this.addImageFiles(files);
+      }
+    });
+
+    this.boxEl.addEventListener('dragover', (e) => {
+      if (![...(e.dataTransfer?.types || [])].includes('Files')) return;
+      e.preventDefault();
+      this.boxEl.classList.add('dragOver');
+    });
+    this.boxEl.addEventListener('dragleave', (e) => {
+      if (e.relatedTarget && this.boxEl.contains(e.relatedTarget)) return;
+      this.boxEl.classList.remove('dragOver');
+    });
+    this.boxEl.addEventListener('drop', (e) => {
+      this.boxEl.classList.remove('dragOver');
+      if (!e.dataTransfer?.files?.length) return;
+      e.preventDefault();
+      this.addImageFiles(e.dataTransfer.files);
+    });
+
+    this.send.addEventListener('click', () => this.submit());
+    this.prompt.addEventListener('input', () => this.clearErr());
+    this.prompt.addEventListener('keydown', (e) => {
+      // Tab 也发送（图里的「Tab ↵」）；Shift+Tab 留给键盘导航
+      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); this.submit(); }
+      else if (e.key === 'Tab' && !e.shiftKey) { e.preventDefault(); this.submit(); }
+    });
+
+    this.loadPrefs();
+    this.boot()
+      .then(() => this.loadAgentOptions())
+      .then(() => this.prompt.focus());
   }
 }
 
-send.addEventListener('click', submit);
-prompt.addEventListener('input', clearErr);
-prompt.addEventListener('keydown', (e) => {
-  // Tab 也发送（图里的「Tab ↵」）；Shift+Tab 留给键盘导航
-  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit(); }
-  else if (e.key === 'Tab' && !e.shiftKey) { e.preventDefault(); submit(); }
-});
-
-loadPrefs();
-boot()
-  .then(() => loadAgentOptions())
-  .then(() => prompt.focus());
+new StudioNewPage().init();
 </script>
 </body>
 </html>

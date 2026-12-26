@@ -71,6 +71,10 @@ public/app.js                 公共前端脚本（顶栏 / 图标 / 站点卡�
 public/style.css              共享样式
 ```
 
+## 架构（面向对象重构）
+
+应用代码（`lib/`、`server.js`、`public/*.js` 与各 HTML 内联脚本）已改为面向对象实现：行为归入类方法，模块导出类、单例与常量，旧的函数名兼容导出已删除。`server.js` 只保留组合根 `MinePageServer`，HTTP 控制器位于 `lib/http/`，领域服务、Agent、MCP 与 MySQL 数据层的职责和依赖关系见 [架构说明（docs/architecture.md）](docs/architecture.md)。
+
 ## 十九张表
 
 | 表 | 存什么 |

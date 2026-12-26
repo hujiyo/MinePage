@@ -4,7 +4,7 @@
 // 以前只存 reasoning + tools 两个数组，前端只能「先画思考再画工具」，
 // 中间那句过渡话没地方放，时间线是断的。
 // 现在 deriveTrace 产出一个有序的 segments，按事件到达顺序追加。
-import { deriveTrace } from '../lib/agent/trace.js';
+import { traceService } from '../lib/agent/trace.js';
 
 let pass = 0; let fail = 0;
 const ok = (n, c, d = '') => {
@@ -19,7 +19,7 @@ const at = (ms) => 1_700_000_000_000 + ms;
    ================================================================ */
 console.log('\n[1] 一步内的发生顺序');
 {
-  const view = deriveTrace([
+  const view = traceService.deriveTrace([
     { type: 'turn_start', turn: 1, at: at(0) },
     { type: 'llm_start', step: 1, at: at(10) },
     { type: 'reasoning_delta', text: '用户要改配色，先读文件。', at: at(20) },
@@ -45,7 +45,7 @@ console.log('\n[1] 一步内的发生顺序');
    ================================================================ */
 console.log('\n[2] 一步内多次说话 + 多个工具');
 {
-  const view = deriveTrace([
+  const view = traceService.deriveTrace([
     { type: 'turn_start', turn: 1, at: at(0) },
     { type: 'llm_start', step: 1, at: at(1) },
     { type: 'reasoning_delta', text: '想1', at: at(2) },
@@ -71,7 +71,7 @@ console.log('\n[2] 一步内多次说话 + 多个工具');
    ================================================================ */
 console.log('\n[3] 连续同类增量合并');
 {
-  const view = deriveTrace([
+  const view = traceService.deriveTrace([
     { type: 'turn_start', turn: 1, at: at(0) },
     { type: 'llm_start', step: 1, at: at(1) },
     { type: 'reasoning_delta', text: '第一段', at: at(2) },
@@ -93,7 +93,7 @@ console.log('\n[3] 连续同类增量合并');
    ================================================================ */
 console.log('\n[4] 多步隔离');
 {
-  const view = deriveTrace([
+  const view = traceService.deriveTrace([
     { type: 'turn_start', turn: 1, at: at(0) },
     { type: 'llm_start', step: 1, at: at(1) },
     { type: 'reasoning_delta', text: '步1想', at: at(2) },
@@ -120,7 +120,7 @@ console.log('\n[4] 多步隔离');
    ================================================================ */
 console.log('\n[5] 老数据（v1 reasoning 快照）');
 {
-  const view = deriveTrace([
+  const view = traceService.deriveTrace([
     { type: 'turn_start', turn: 1, at: at(0) },
     { type: 'reasoning', text: '老式累积快照', at: at(1) },
     { type: 'tool_end', name: 'write_file', path: 'old.html', ok: true, ms: 3, at: at(2) },
@@ -140,7 +140,7 @@ console.log('\n[5] 老数据（v1 reasoning 快照）');
    ================================================================ */
 console.log('\n[6] 无 text 事件（历史任务）');
 {
-  const view = deriveTrace([
+  const view = traceService.deriveTrace([
     { type: 'turn_start', turn: 1, at: at(0) },
     { type: 'llm_start', step: 1, at: at(1) },
     { type: 'reasoning_delta', text: '只有思考', at: at(2) },
@@ -162,7 +162,7 @@ console.log('\n[6] 无 text 事件（历史任务）');
    ================================================================ */
 console.log('\n[7] families.message');
 {
-  const view = deriveTrace([
+  const view = traceService.deriveTrace([
     { type: 'turn_start', turn: 1, at: at(0) },
     { type: 'llm_start', step: 1, at: at(1) },
     { type: 'text', text: '这是过渡话', at: at(2) },

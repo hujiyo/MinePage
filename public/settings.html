@@ -89,268 +89,280 @@
 
 <script src="/_assets/app.js"></script>
 <script>
-MP.topbar();
+(() => {
+  class SettingsPage {
+    constructor() {
+      this.form = document.getElementById('form');
+      this.msg = document.getElementById('msg');
+      this.who = document.getElementById('who');
+      this.codeInput = document.getElementById('code');
+      this.sendCodeBtn = document.getElementById('sendCode');
+      this.codeHint = document.getElementById('codeHint');
+      this.countdown = 0;
+      this.timer = null;
 
-const form = document.getElementById('form');
-const msg = document.getElementById('msg');
-const who = document.getElementById('who');
-const codeInput = document.getElementById('code');
-const sendCodeBtn = document.getElementById('sendCode');
-const codeHint = document.getElementById('codeHint');
+      // ---------------------------------------------------------------- MCP 密钥
 
-/** 在改密码表单下面的结果条里显示提示；不会自动消失，下一次调用直接覆盖。 */
-function showMsg(ok, text) {
-  msg.hidden = false;
-  msg.className = 'result ' + (ok ? 'ok' : 'err');
-  msg.textContent = text;
-}
-
-/**
- * 发一个 JSON POST 并返回解析后的响应体。
- * 注意：这里**不看 HTTP 状态码**，成败一律由调用方读 data.ok / data.message 判断，
- * 所以 4xx / 5xx 的响应不会在这里抛错。
- */
-async function post(url, payload) {
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-  return res.json();
-}
-
-let countdown = 0;
-let timer = null;
-
-/**
- * 禁用「发送验证码」按钮并按秒倒计时，结束后把文案改成「重新发送」。
- * 副作用：覆盖模块级的 timer，且不会先清掉上一个计时器 —— 所以只在按钮已经被禁用的
- * 场景下调用（本文件只在发送成功之后调），别在别处随手调。
- */
-function startCountdown(seconds) {
-  countdown = seconds;
-  sendCodeBtn.disabled = true;
-  timer = setInterval(() => {
-    countdown -= 1;
-    if (countdown <= 0) {
-      clearInterval(timer);
-      sendCodeBtn.disabled = false;
-      sendCodeBtn.textContent = '重新发送';
-    } else {
-      sendCodeBtn.textContent = countdown + ' 秒';
-    }
-  }, 1000);
-}
-
-sendCodeBtn.addEventListener('click', async () => {
-  sendCodeBtn.disabled = true;
-  try {
-    const data = await post('/api/auth/send-code', { purpose: 'change' });
-
-    if (data.ok) {
-      codeHint.textContent = data.dev
-        ? '验证码已生成（未配置 SMTP，请到服务器控制台查看）'
-        : '验证码已发送，10 分钟内有效';
-      startCountdown(60);
-    } else {
-      codeHint.textContent = data.message || '发送失败';
-      sendCodeBtn.disabled = false;
-    }
-  } catch (err) {
-    codeHint.textContent = '网络出问题了：' + err.message;
-    sendCodeBtn.disabled = false;
-  }
-});
-
-form.addEventListener('submit', async (e) => {
-  e.preventDefault();
-
-  if (!/^\d{6}$/.test(codeInput.value.trim())) {
-    showMsg(false, '请输入 6 位邮箱验证码');
-    return;
-  }
-
-  const button = document.getElementById('submit');
-  button.disabled = true;
-
-  try {
-    const data = await post('/api/auth/password', {
-      currentPassword: document.getElementById('currentPassword').value,
-      code: codeInput.value.trim(),
-      newPassword: document.getElementById('newPassword').value,
-    });
-
-    if (data.ok) {
-      showMsg(true, '密码已修改，其他设备已被退出登录');
-      form.reset();
-    } else {
-      showMsg(false, data.message || '修改失败');
-    }
-  } catch (err) {
-    showMsg(false, '网络出问题了：' + err.message);
-  } finally {
-    button.disabled = false;
-  }
-});
-
-// ---------------------------------------------------------------- MCP 密钥
-
-const mcpSection = document.getElementById('mcpSection');
-const tokenLabel = document.getElementById('tokenLabel');
-const createTokenBtn = document.getElementById('createToken');
-const tokenReveal = document.getElementById('tokenReveal');
-const tokenMsg = document.getElementById('tokenMsg');
-const tokenTable = document.getElementById('tokenTable');
-const tokenBody = document.getElementById('tokenBody');
-const tokenEmpty = document.getElementById('tokenEmpty');
-
-/** 造一个元素，可带 class 和文本；text 传 undefined 就不设 textContent，方便后面自己塞子节点。 */
-function el(tag, text, className) {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text !== undefined) node.textContent = text;
-  return node;
-}
-
-/** MCP 密钥区域的专用提示条；和改密码那条（showMsg）是两个不同的 DOM，互不影响。 */
-function showTokenMsg(ok, text) {
-  tokenMsg.hidden = false;
-  tokenMsg.className = 'result ' + (ok ? 'ok' : 'err');
-  tokenMsg.textContent = text;
-}
-
-/** 时间只截前 10 个字符当日期用（后端给的是 ISO 字符串）；空值显示 '—'。 */
-function formatTime(value) {
-  return value ? String(value).slice(0, 10) : '—';
-}
-
-/** 新建成功后把密钥和两种接入方式摆出来。密钥只有这一次机会能看到。 */
-function revealToken(token) {
-  const origin = location.origin;
-
-  tokenReveal.hidden = false;
-  tokenReveal.className = 'result ok';
-  tokenReveal.replaceChildren();
-  tokenReveal.append(el('p', '密钥只显示这一次，请立即复制保存：'));
-  tokenReveal.append(el('code', token, 'token'));
-
-  const copy = el('button', '复制密钥', 'ghost tiny');
-  copy.type = 'button';
-  copy.addEventListener('click', async () => {
-    try {
-      await navigator.clipboard.writeText(token);
-      copy.textContent = '已复制';
-    } catch {
-      copy.textContent = '复制失败，请手动选中';
-    }
-  });
-  const actions = el('div', undefined, 'token-actions');
-  actions.append(copy);
-  tokenReveal.append(actions);
-
-  document.getElementById('cmdHeader').textContent =
-    `claude mcp add --transport http minepage ${origin}/mcp `
-    + `--header "Authorization: Bearer ${token}"`;
-  document.getElementById('cmdUrl').textContent = `${origin}/mcp/${token}`;
-}
-
-/**
- * 拉当前账号的 MCP 密钥列表（GET /api/mcp/tokens）并重建表格，顺带切换表格与空态的显隐。
- * data.ok 为 false 时静默返回，界面保持原样；接口只给名称和创建 / 最后使用时间，
- * 明文密钥不会再出现第二次。
- */
-async function loadTokens() {
-  const res = await fetch('/api/mcp/tokens');
-  const data = await res.json();
-  if (!data.ok) return;
-
-  tokenTable.hidden = data.tokens.length === 0;
-  tokenEmpty.hidden = data.tokens.length > 0;
-  tokenBody.replaceChildren();
-
-  for (const item of data.tokens) {
-    const tr = el('tr');
-    tr.append(el('td', item.label));
-    tr.append(el('td', formatTime(item.createdAt), 'muted'));
-    tr.append(el('td', formatTime(item.lastUsedAt), 'muted'));
-
-    const revoke = el('button', '吊销', 'danger tiny');
-    revoke.type = 'button';
-    revoke.addEventListener('click', () => revokeToken(item.id, item.label));
-
-    const cell = el('td', undefined, 'actions');
-    cell.append(revoke);
-    tr.append(cell);
-    tokenBody.append(tr);
-  }
-}
-
-/**
- * 吊销一把密钥（POST /api/mcp/tokens/:id/revoke），删之前先弹 confirm。
- * 成功后顺手藏掉密钥展示区并重拉列表；正在用这把密钥的 AI 客户端会立刻失效。
- */
-async function revokeToken(id, label) {
-  if (!confirm(`吊销密钥「${label}」？正在用它的 AI 客户端会立刻失效。`)) return;
-
-  const res = await fetch(`/api/mcp/tokens/${id}/revoke`, { method: 'POST' });
-  const data = await res.json();
-
-  if (data.ok) {
-    showTokenMsg(true, `密钥「${label}」已吊销`);
-    tokenReveal.hidden = true;
-    await loadTokens();
-  } else {
-    showTokenMsg(false, data.message || '吊销失败');
-  }
-}
-
-createTokenBtn.addEventListener('click', async () => {
-  const label = tokenLabel.value.trim();
-  if (!label) {
-    showTokenMsg(false, '先给密钥起个名字');
-    return;
-  }
-
-  createTokenBtn.disabled = true;
-  try {
-    const data = await post('/api/mcp/tokens', { label });
-
-    if (data.ok) {
-      tokenLabel.value = '';
-      tokenMsg.hidden = true;
-      revealToken(data.token);
-      await loadTokens();
-    } else {
-      showTokenMsg(false, data.message || '创建失败');
-    }
-  } catch (err) {
-    showTokenMsg(false, '网络出问题了：' + err.message);
-  } finally {
-    createTokenBtn.disabled = false;
-  }
-});
-
-tokenLabel.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter') createTokenBtn.click();
-});
-
-(async () => {
-  try {
-    const me = await MP.me();
-    if (!me) {
-      location.href = '/login?next=' + encodeURIComponent(location.pathname);
-      return;
+      this.mcpSection = document.getElementById('mcpSection');
+      this.tokenLabel = document.getElementById('tokenLabel');
+      this.createTokenBtn = document.getElementById('createToken');
+      this.tokenReveal = document.getElementById('tokenReveal');
+      this.tokenMsg = document.getElementById('tokenMsg');
+      this.tokenTable = document.getElementById('tokenTable');
+      this.tokenBody = document.getElementById('tokenBody');
+      this.tokenEmpty = document.getElementById('tokenEmpty');
     }
 
-    who.textContent = '登录账号：' + me.email;
-    form.hidden = false;
+    /** 在改密码表单下面的结果条里显示提示；不会自动消失，下一次调用直接覆盖。 */
+    showMsg(ok, text) {
+      this.msg.hidden = false;
+      this.msg.className = 'result ' + (ok ? 'ok' : 'err');
+      this.msg.textContent = text;
+    }
 
-    mcpSection.hidden = false;
-    document.getElementById('mcpOrigin').textContent = location.origin;
-    await loadTokens();
-  } catch {
-    who.textContent = '加载失败，刷新试试';
+    /**
+     * 发一个 JSON POST 并返回解析后的响应体。
+     * 注意：这里**不看 HTTP 状态码**，成败一律由调用方读 data.ok / data.message 判断，
+     * 所以 4xx / 5xx 的响应不会在这里抛错。
+     */
+    async post(url, payload) {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      return res.json();
+    }
+
+    /**
+     * 禁用「发送验证码」按钮并按秒倒计时，结束后把文案改成「重新发送」。
+     * 副作用：覆盖实例字段 this.timer，且不会先清掉上一个计时器 —— 所以只在按钮已经被禁用的
+     * 场景下调用（本文件只在发送成功之后调），别在别处随手调。
+     */
+    startCountdown(seconds) {
+      this.countdown = seconds;
+      this.sendCodeBtn.disabled = true;
+      this.timer = setInterval(() => {
+        this.countdown -= 1;
+        if (this.countdown <= 0) {
+          clearInterval(this.timer);
+          this.sendCodeBtn.disabled = false;
+          this.sendCodeBtn.textContent = '重新发送';
+        } else {
+          this.sendCodeBtn.textContent = this.countdown + ' 秒';
+        }
+      }, 1000);
+    }
+
+    async onSendCode() {
+      this.sendCodeBtn.disabled = true;
+      try {
+        const data = await this.post('/api/auth/send-code', { purpose: 'change' });
+
+        if (data.ok) {
+          this.codeHint.textContent = data.dev
+            ? '验证码已生成（未配置 SMTP，请到服务器控制台查看）'
+            : '验证码已发送，10 分钟内有效';
+          this.startCountdown(60);
+        } else {
+          this.codeHint.textContent = data.message || '发送失败';
+          this.sendCodeBtn.disabled = false;
+        }
+      } catch (err) {
+        this.codeHint.textContent = '网络出问题了：' + err.message;
+        this.sendCodeBtn.disabled = false;
+      }
+    }
+
+    async onSubmit(e) {
+      e.preventDefault();
+
+      if (!/^\d{6}$/.test(this.codeInput.value.trim())) {
+        this.showMsg(false, '请输入 6 位邮箱验证码');
+        return;
+      }
+
+      const button = document.getElementById('submit');
+      button.disabled = true;
+
+      try {
+        const data = await this.post('/api/auth/password', {
+          currentPassword: document.getElementById('currentPassword').value,
+          code: this.codeInput.value.trim(),
+          newPassword: document.getElementById('newPassword').value,
+        });
+
+        if (data.ok) {
+          this.showMsg(true, '密码已修改，其他设备已被退出登录');
+          this.form.reset();
+        } else {
+          this.showMsg(false, data.message || '修改失败');
+        }
+      } catch (err) {
+        this.showMsg(false, '网络出问题了：' + err.message);
+      } finally {
+        button.disabled = false;
+      }
+    }
+
+    /** 造一个元素，可带 class 和文本；text 传 undefined 就不设 textContent，方便后面自己塞子节点。 */
+    el(tag, text, className) {
+      const node = document.createElement(tag);
+      if (className) node.className = className;
+      if (text !== undefined) node.textContent = text;
+      return node;
+    }
+
+    /** MCP 密钥区域的专用提示条；和改密码那条（showMsg）是两个不同的 DOM，互不影响。 */
+    showTokenMsg(ok, text) {
+      this.tokenMsg.hidden = false;
+      this.tokenMsg.className = 'result ' + (ok ? 'ok' : 'err');
+      this.tokenMsg.textContent = text;
+    }
+
+    /** 时间只截前 10 个字符当日期用（后端给的是 ISO 字符串）；空值显示 '—'。 */
+    formatTime(value) {
+      return value ? String(value).slice(0, 10) : '—';
+    }
+
+    /** 新建成功后把密钥和两种接入方式摆出来。密钥只有这一次机会能看到。 */
+    revealToken(token) {
+      const origin = location.origin;
+
+      this.tokenReveal.hidden = false;
+      this.tokenReveal.className = 'result ok';
+      this.tokenReveal.replaceChildren();
+      this.tokenReveal.append(this.el('p', '密钥只显示这一次，请立即复制保存：'));
+      this.tokenReveal.append(this.el('code', token, 'token'));
+
+      const copy = this.el('button', '复制密钥', 'ghost tiny');
+      copy.type = 'button';
+      copy.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(token);
+          copy.textContent = '已复制';
+        } catch {
+          copy.textContent = '复制失败，请手动选中';
+        }
+      });
+      const actions = this.el('div', undefined, 'token-actions');
+      actions.append(copy);
+      this.tokenReveal.append(actions);
+
+      document.getElementById('cmdHeader').textContent =
+        `claude mcp add --transport http minepage ${origin}/mcp `
+        + `--header "Authorization: Bearer ${token}"`;
+      document.getElementById('cmdUrl').textContent = `${origin}/mcp/${token}`;
+    }
+
+    /**
+     * 拉当前账号的 MCP 密钥列表（GET /api/mcp/tokens）并重建表格，顺带切换表格与空态的显隐。
+     * data.ok 为 false 时静默返回，界面保持原样；接口只给名称和创建 / 最后使用时间，
+     * 明文密钥不会再出现第二次。
+     */
+    async loadTokens() {
+      const res = await fetch('/api/mcp/tokens');
+      const data = await res.json();
+      if (!data.ok) return;
+
+      this.tokenTable.hidden = data.tokens.length === 0;
+      this.tokenEmpty.hidden = data.tokens.length > 0;
+      this.tokenBody.replaceChildren();
+
+      for (const item of data.tokens) {
+        const tr = this.el('tr');
+        tr.append(this.el('td', item.label));
+        tr.append(this.el('td', this.formatTime(item.createdAt), 'muted'));
+        tr.append(this.el('td', this.formatTime(item.lastUsedAt), 'muted'));
+
+        const revoke = this.el('button', '吊销', 'danger tiny');
+        revoke.type = 'button';
+        revoke.addEventListener('click', () => this.revokeToken(item.id, item.label));
+
+        const cell = this.el('td', undefined, 'actions');
+        cell.append(revoke);
+        tr.append(cell);
+        this.tokenBody.append(tr);
+      }
+    }
+
+    /**
+     * 吊销一把密钥（POST /api/mcp/tokens/:id/revoke），删之前先弹 confirm。
+     * 成功后顺手藏掉密钥展示区并重拉列表；正在用这把密钥的 AI 客户端会立刻失效。
+     */
+    async revokeToken(id, label) {
+      if (!confirm(`吊销密钥「${label}」？正在用它的 AI 客户端会立刻失效。`)) return;
+
+      const res = await fetch(`/api/mcp/tokens/${id}/revoke`, { method: 'POST' });
+      const data = await res.json();
+
+      if (data.ok) {
+        this.showTokenMsg(true, `密钥「${label}」已吊销`);
+        this.tokenReveal.hidden = true;
+        await this.loadTokens();
+      } else {
+        this.showTokenMsg(false, data.message || '吊销失败');
+      }
+    }
+
+    async onCreateToken() {
+      const label = this.tokenLabel.value.trim();
+      if (!label) {
+        this.showTokenMsg(false, '先给密钥起个名字');
+        return;
+      }
+
+      this.createTokenBtn.disabled = true;
+      try {
+        const data = await this.post('/api/mcp/tokens', { label });
+
+        if (data.ok) {
+          this.tokenLabel.value = '';
+          this.tokenMsg.hidden = true;
+          this.revealToken(data.token);
+          await this.loadTokens();
+        } else {
+          this.showTokenMsg(false, data.message || '创建失败');
+        }
+      } catch (err) {
+        this.showTokenMsg(false, '网络出问题了：' + err.message);
+      } finally {
+        this.createTokenBtn.disabled = false;
+      }
+    }
+
+    init() {
+      this.sendCodeBtn.addEventListener('click', () => this.onSendCode());
+      this.form.addEventListener('submit', (e) => this.onSubmit(e));
+      this.createTokenBtn.addEventListener('click', () => this.onCreateToken());
+      this.tokenLabel.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') this.createTokenBtn.click();
+      });
+      this.boot();
+    }
+
+    async boot() {
+      try {
+        const me = await MP.me();
+        if (!me) {
+          location.href = '/login?next=' + encodeURIComponent(location.pathname);
+          return;
+        }
+
+        this.who.textContent = '登录账号：' + me.email;
+        this.form.hidden = false;
+
+        this.mcpSection.hidden = false;
+        document.getElementById('mcpOrigin').textContent = location.origin;
+        await this.loadTokens();
+      } catch {
+        this.who.textContent = '加载失败，刷新试试';
+      }
+    }
   }
+
+  MP.topbar();
+  new SettingsPage().init();
 })();
 </script>
 </body>
