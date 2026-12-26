@@ -68,174 +68,187 @@
 
 <script src="/_assets/app.js"></script>
 <script>
-document.getElementById('brand').innerHTML = MP.icon('logo') + 'MinePage';
-
-const tabLogin = document.getElementById('tabLogin');
-const tabRegister = document.getElementById('tabRegister');
-const loginForm = document.getElementById('loginForm');
-const registerForm = document.getElementById('registerForm');
-const msg = document.getElementById('msg');
-
-function switchTab(which) {
-  const isLogin = which === 'login';
-  tabLogin.classList.toggle('active', isLogin);
-  tabRegister.classList.toggle('active', !isLogin);
-  loginForm.hidden = !isLogin;
-  registerForm.hidden = isLogin;
-  msg.hidden = true;
-}
-
-tabLogin.addEventListener('click', () => switchTab('login'));
-tabRegister.addEventListener('click', () => switchTab('register'));
-
-function showMsg(ok, text) {
-  msg.hidden = false;
-  msg.className = 'result ' + (ok ? 'ok' : 'err');
-  msg.textContent = text;
-}
-
-async function post(url, payload) {
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-  return res.json();
-}
-
-/**
- * 登录后去哪：优先回 ?next=（只接受站内相对地址，避免开放重定向），
- * 否则管理员进 /admin，其他人回首页。
- */
-function afterLogin(user) {
-  const next = new URLSearchParams(location.search).get('next');
-  if (next && next.startsWith('/') && !next.startsWith('//')) return next;
-  return user && user.isAdmin ? '/admin' : '/';
-}
-
-loginForm.addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const button = document.getElementById('loginSubmit');
-  button.disabled = true;
-
-  try {
-    const data = await post('/api/auth/login', {
-      login: document.getElementById('loginId').value,
-      password: document.getElementById('loginPassword').value,
-    });
-
-    if (data.ok) {
-      showMsg(true, '登录成功，正在跳转…');
-      location.href = afterLogin(data.user);
-    } else {
-      showMsg(false, data.message || '登录失败');
+(() => {
+  class LoginPage {
+    constructor() {
+      this.tabLogin = document.getElementById('tabLogin');
+      this.tabRegister = document.getElementById('tabRegister');
+      this.loginForm = document.getElementById('loginForm');
+      this.registerForm = document.getElementById('registerForm');
+      this.msg = document.getElementById('msg');
+      this.sendCodeBtn = document.getElementById('sendCode');
+      this.codeHint = document.getElementById('codeHint');
+      this.registerEmail = document.getElementById('registerEmail');
+      this.registerCode = document.getElementById('registerCode');
+      this.countdown = 0;
+      this.timer = null;
     }
-  } catch (err) {
-    showMsg(false, '网络出问题了：' + err.message);
-  } finally {
-    button.disabled = false;
-  }
-});
 
-// ---------------- 注册：发送邮箱验证码 ----------------
-
-const sendCodeBtn = document.getElementById('sendCode');
-const codeHint = document.getElementById('codeHint');
-const registerEmail = document.getElementById('registerEmail');
-const registerCode = document.getElementById('registerCode');
-
-const emailOk = () => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(registerEmail.value.trim());
-
-let countdown = 0;
-let timer = null;
-
-function startCountdown(seconds) {
-  countdown = seconds;
-  sendCodeBtn.disabled = true;
-  timer = setInterval(() => {
-    countdown -= 1;
-    if (countdown <= 0) {
-      clearInterval(timer);
-      sendCodeBtn.disabled = !emailOk();
-      sendCodeBtn.textContent = '重新发送';
-    } else {
-      sendCodeBtn.textContent = countdown + ' 秒';
+    switchTab(which) {
+      const isLogin = which === 'login';
+      this.tabLogin.classList.toggle('active', isLogin);
+      this.tabRegister.classList.toggle('active', !isLogin);
+      this.loginForm.hidden = !isLogin;
+      this.registerForm.hidden = isLogin;
+      this.msg.hidden = true;
     }
-  }, 1000);
-}
 
-registerEmail.addEventListener('input', () => {
-  if (countdown <= 0) sendCodeBtn.disabled = !emailOk();
-});
-
-sendCodeBtn.addEventListener('click', async () => {
-  if (!emailOk()) {
-    showMsg(false, '先填一个正确的邮箱');
-    return;
-  }
-
-  sendCodeBtn.disabled = true;
-  try {
-    const data = await post('/api/auth/send-code', {
-      purpose: 'register',
-      email: registerEmail.value.trim(),
-    });
-
-    if (data.ok) {
-      codeHint.textContent = data.dev
-        ? '验证码已生成（未配置 SMTP，请到服务器控制台查看）'
-        : '验证码已发送，10 分钟内有效';
-      startCountdown(60);
-    } else {
-      codeHint.textContent = data.message || '发送失败';
-      sendCodeBtn.disabled = false;
+    showMsg(ok, text) {
+      this.msg.hidden = false;
+      this.msg.className = 'result ' + (ok ? 'ok' : 'err');
+      this.msg.textContent = text;
     }
-  } catch (err) {
-    codeHint.textContent = '网络出问题了：' + err.message;
-    sendCodeBtn.disabled = false;
-  }
-});
 
-registerForm.addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const button = document.getElementById('registerSubmit');
-  button.disabled = true;
-
-  if (!/^\d{6}$/.test(registerCode.value.trim())) {
-    showMsg(false, '请输入 6 位邮箱验证码');
-    button.disabled = false;
-    return;
-  }
-
-  const username = document.getElementById('registerUsername').value.trim();
-  if (!/^[a-z0-9][a-z0-9-]*[a-z0-9]$/.test(username) || username.length < 3 || username.length > 32) {
-    showMsg(false, '用户名只能用小写字母、数字和连字符，3–32 位，且不能以连字符开头或结尾');
-    button.disabled = false;
-    return;
-  }
-
-  try {
-    const data = await post('/api/auth/register', {
-      email: registerEmail.value.trim(),
-      code: registerCode.value.trim(),
-      password: document.getElementById('registerPassword').value,
-      username,
-    });
-
-    if (data.ok) {
-      showMsg(true, '注册成功，正在跳转…');
-      location.href = '/';
-    } else {
-      showMsg(false, data.message || '注册失败');
+    async post(url, payload) {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      return res.json();
     }
-  } catch (err) {
-    showMsg(false, '网络出问题了：' + err.message);
-  } finally {
-    button.disabled = false;
-  }
-});
 
-if (location.search.includes('tab=register')) switchTab('register');
+    /**
+     * 登录后去哪：优先回 ?next=（只接受站内相对地址，避免开放重定向），
+     * 否则管理员进 /admin，其他人回首页。
+     */
+    afterLogin(user) {
+      const next = new URLSearchParams(location.search).get('next');
+      if (next && next.startsWith('/') && !next.startsWith('//')) return next;
+      return user && user.isAdmin ? '/admin' : '/';
+    }
+
+    async onLoginSubmit(e) {
+      e.preventDefault();
+      const button = document.getElementById('loginSubmit');
+      button.disabled = true;
+
+      try {
+        const data = await this.post('/api/auth/login', {
+          login: document.getElementById('loginId').value,
+          password: document.getElementById('loginPassword').value,
+        });
+
+        if (data.ok) {
+          this.showMsg(true, '登录成功，正在跳转…');
+          location.href = this.afterLogin(data.user);
+        } else {
+          this.showMsg(false, data.message || '登录失败');
+        }
+      } catch (err) {
+        this.showMsg(false, '网络出问题了：' + err.message);
+      } finally {
+        button.disabled = false;
+      }
+    }
+
+    // ---------------- 注册：发送邮箱验证码 ----------------
+
+    emailOk() {
+      return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(this.registerEmail.value.trim());
+    }
+
+    startCountdown(seconds) {
+      this.countdown = seconds;
+      this.sendCodeBtn.disabled = true;
+      this.timer = setInterval(() => {
+        this.countdown -= 1;
+        if (this.countdown <= 0) {
+          clearInterval(this.timer);
+          this.sendCodeBtn.disabled = !this.emailOk();
+          this.sendCodeBtn.textContent = '重新发送';
+        } else {
+          this.sendCodeBtn.textContent = this.countdown + ' 秒';
+        }
+      }, 1000);
+    }
+
+    async onSendCode() {
+      if (!this.emailOk()) {
+        this.showMsg(false, '先填一个正确的邮箱');
+        return;
+      }
+
+      this.sendCodeBtn.disabled = true;
+      try {
+        const data = await this.post('/api/auth/send-code', {
+          purpose: 'register',
+          email: this.registerEmail.value.trim(),
+        });
+
+        if (data.ok) {
+          this.codeHint.textContent = data.dev
+            ? '验证码已生成（未配置 SMTP，请到服务器控制台查看）'
+            : '验证码已发送，10 分钟内有效';
+          this.startCountdown(60);
+        } else {
+          this.codeHint.textContent = data.message || '发送失败';
+          this.sendCodeBtn.disabled = false;
+        }
+      } catch (err) {
+        this.codeHint.textContent = '网络出问题了：' + err.message;
+        this.sendCodeBtn.disabled = false;
+      }
+    }
+
+    async onRegisterSubmit(e) {
+      e.preventDefault();
+      const button = document.getElementById('registerSubmit');
+      button.disabled = true;
+
+      if (!/^\d{6}$/.test(this.registerCode.value.trim())) {
+        this.showMsg(false, '请输入 6 位邮箱验证码');
+        button.disabled = false;
+        return;
+      }
+
+      const username = document.getElementById('registerUsername').value.trim();
+      if (!/^[a-z0-9][a-z0-9-]*[a-z0-9]$/.test(username) || username.length < 3 || username.length > 32) {
+        this.showMsg(false, '用户名只能用小写字母、数字和连字符，3–32 位，且不能以连字符开头或结尾');
+        button.disabled = false;
+        return;
+      }
+
+      try {
+        const data = await this.post('/api/auth/register', {
+          email: this.registerEmail.value.trim(),
+          code: this.registerCode.value.trim(),
+          password: document.getElementById('registerPassword').value,
+          username,
+        });
+
+        if (data.ok) {
+          this.showMsg(true, '注册成功，正在跳转…');
+          location.href = '/';
+        } else {
+          this.showMsg(false, data.message || '注册失败');
+        }
+      } catch (err) {
+        this.showMsg(false, '网络出问题了：' + err.message);
+      } finally {
+        button.disabled = false;
+      }
+    }
+
+    init() {
+      this.tabLogin.addEventListener('click', () => this.switchTab('login'));
+      this.tabRegister.addEventListener('click', () => this.switchTab('register'));
+      this.loginForm.addEventListener('submit', (e) => this.onLoginSubmit(e));
+
+      this.registerEmail.addEventListener('input', () => {
+        if (this.countdown <= 0) this.sendCodeBtn.disabled = !this.emailOk();
+      });
+
+      this.sendCodeBtn.addEventListener('click', () => this.onSendCode());
+      this.registerForm.addEventListener('submit', (e) => this.onRegisterSubmit(e));
+
+      if (location.search.includes('tab=register')) this.switchTab('register');
+    }
+  }
+
+  document.getElementById('brand').innerHTML = MP.icon('logo') + 'MinePage';
+  new LoginPage().init();
+})();
 </script>
 </body>
 </html>

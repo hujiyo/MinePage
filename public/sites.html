@@ -61,702 +61,714 @@
 <script src="/_assets/app.js"></script>
 <script src="/_assets/studio.js"></script>
 <script>
-MP.topbar({ active: 'create' });
+class SitesPage {
+  constructor() {
+    // ---------------------------------------------------------------- 常量与状态
 
-// ---------------------------------------------------------------- 常量与状态
+    this.DROP_HINT = '想部署一个新项目吗？把你的文件夹拖拽到这里';
 
-const DROP_HINT = '想部署一个新项目吗？把你的文件夹拖拽到这里';
+    // 上传上限一律以接口下发的 limits 为准（GET /api/sites），前端不再各写一份数字：
+    // 服务端的闸才是真的，前端这份只用来在拖进来时就挡掉注定失败的包。
+    // 接口还没回来时用一组保守的兜底值，宁可先拦住也不要白传一遍才发现 413。
+    this.LIMITS_FALLBACK = {
+      htmlBytes: 5 * 1024 * 1024,
+      fileBytes: 10 * 1024 * 1024,
+      filesPerSite: 200,
+      siteTotalBytes: 50 * 1024 * 1024,
+      storageUsedBytes: 0,
+      userTotalBytes: 100 * 1024 * 1024,
+      zipBytes: 55 * 1024 * 1024,
+    };
+    this.LIMITS = { ...this.LIMITS_FALLBACK };
 
-// 上传上限一律以接口下发的 limits 为准（GET /api/sites），前端不再各写一份数字：
-// 服务端的闸才是真的，前端这份只用来在拖进来时就挡掉注定失败的包。
-// 接口还没回来时用一组保守的兜底值，宁可先拦住也不要白传一遍才发现 413。
-const LIMITS_FALLBACK = {
-  htmlBytes: 5 * 1024 * 1024,
-  fileBytes: 10 * 1024 * 1024,
-  filesPerSite: 200,
-  siteTotalBytes: 50 * 1024 * 1024,
-  storageUsedBytes: 0,
-  userTotalBytes: 100 * 1024 * 1024,
-  zipBytes: 55 * 1024 * 1024,
-};
-let LIMITS = { ...LIMITS_FALLBACK };
+    // 「上传中断即不保存」的兜底：草稿建好后先记一笔账，传完才划掉。
+    // 上传期间每 8 秒续一次心跳；查账时心跳超过 30 秒没动就算断了，直接删掉这张草稿。
+    // 记在 localStorage：关标签页会清掉 sessionStorage，账就丢了。
+    this.PENDING_KEY = 'mp.pendingDrafts';
+    this.PENDING_STALE_MS = 30 * 1000;
+    this.PENDING_BEAT_MS = 8 * 1000;
 
-/** 字节数转「12 MB」这种人看的单位。 */
-function mbLabel(bytes) {
-  const mb = bytes / 1024 / 1024;
-  return (mb >= 10 ? Math.round(mb) : Math.round(mb * 10) / 10) + ' MB';
-}
+    this.draftGrid = document.getElementById('draftGrid');
+    this.draftEmpty = document.getElementById('draftEmpty');
+    this.drop = document.getElementById('bigDrop');
+    this.dropTitle = document.getElementById('bdTitle');
+    this.prog = document.getElementById('bdProg');
+    this.pickList = document.getElementById('pickList');
+    this.fileInput = document.getElementById('fileInput');
+    this.folderInput = document.getElementById('folderInput');
 
-// 「上传中断即不保存」的兜底：草稿建好后先记一笔账，传完才划掉。
-// 上传期间每 8 秒续一次心跳；查账时心跳超过 30 秒没动就算断了，直接删掉这张草稿。
-// 记在 localStorage：关标签页会清掉 sessionStorage，账就丢了。
-const PENDING_KEY = 'mp.pendingDrafts';
-const PENDING_STALE_MS = 30 * 1000;
-const PENDING_BEAT_MS = 8 * 1000;
+    this.MY = { username: '', maxDrafts: 20 };
+    this.drafts = [];
+    this.picked = [];        // [{ path, file }]
+    this.pickedMode = null;  // 'single' | 'zip' | 'multi'
+    this.busy = false;
 
-const draftGrid = document.getElementById('draftGrid');
-const draftEmpty = document.getElementById('draftEmpty');
-const drop = document.getElementById('bigDrop');
-const dropTitle = document.getElementById('bdTitle');
-const prog = document.getElementById('bdProg');
-const pickList = document.getElementById('pickList');
-const fileInput = document.getElementById('fileInput');
-const folderInput = document.getElementById('folderInput');
+    this.JUNK_SEGMENTS = new Set([
+      'thumbs.db', 'desktop.ini', 'ehthumbs.db', 'ehthumbs_vista.db', '__macosx', 'node_modules',
+    ]);
 
-let MY = { username: '', maxDrafts: 20 };
-let drafts = [];
-let picked = [];        // [{ path, file }]
-let pickedMode = null;  // 'single' | 'zip' | 'multi'
-let busy = false;
-
-// ---------------------------------------------------------------- 草稿卡片
-
-function renderDrafts() {
-  draftGrid.textContent = '';
-
-  if (!drafts.length) {
-    draftGrid.style.display = 'none';
-    draftEmpty.hidden = false;
-    return;
+    // 与 lib/sites.js 的 isValidSitePath 同口径：每段必须以字母或数字开头。
+    // 不合规的一律在本地跳过 —— 传上去只会拿到 400，而原子上传会因此整单回滚。
+    // 常见的：_done.marker、sass 的 _partials.scss、带空格的「Read Me.txt」、.git 之类。
+    this.PATH_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
   }
-  draftGrid.style.display = '';
-  draftEmpty.hidden = true;
 
-  drafts.forEach((d) => {
-    const card = document.createElement('div');
-    card.className = 'draftCard';
-
-    const box = document.createElement('div');
-    box.className = 'coverBox coverLink';
-    box.title = '在新标签页预览';
-    // 点封面 = 发布弹窗里那个「预览」按钮：新标签页打开草稿的真实页面
-    box.addEventListener('click', () => previewDraft(d));
-    card.appendChild(box);
-
-    const body = document.createElement('div');
-    body.className = 'draftBody';
-
-    const title = document.createElement('div');
-    title.className = 'draftTitle';
-    title.style.cursor = 'pointer';
-    title.textContent = d.title || '未命名草稿';
-    title.title = '打开工作区';
-    title.addEventListener('click', () => {
-      location.href = '/workspace/' + encodeURIComponent(d.name);
-    });
-    body.appendChild(title);
-
-    // 修改 = 发布弹窗里那个「AI 帮我改」：进工作台，对话 / 代码都在这儿改
-    const edit = document.createElement('button');
-    edit.type = 'button';
-    edit.className = 'tiny ghost';
-    edit.textContent = '修改';
-    edit.title = '进工作台改内容';
-    edit.addEventListener('click', () => {
-      location.href = '/workspace/' + encodeURIComponent(d.name);
-    });
-    body.appendChild(edit);
-
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'tiny';
-    btn.textContent = '发布';
-    btn.addEventListener('click', () => openPublish(d));
-    body.appendChild(btn);
-
-    // 删草稿：默认不显示，鼠标移上去才露面，免得一排卡片上全是删除按钮
-    const del = document.createElement('button');
-    del.type = 'button';
-    del.className = 'tiny danger draftDel';
-    del.textContent = '删除';
-    del.title = '删除这个草稿';
-    del.addEventListener('click', () => removeDraft(d, del));
-    body.appendChild(del);
-
-    // 导出：把整站打成 zip 下载，和正式站导出的格式一致
-    const exp = document.createElement('button');
-    exp.type = 'button';
-    exp.className = 'tiny ghost draftDel';
-    exp.textContent = '导出';
-    exp.title = '把整站打包成 zip 下载';
-    exp.addEventListener('click', () => exportDraft(d));
-    body.appendChild(exp);
-
-    card.appendChild(body);
-    draftGrid.appendChild(card);
-
-    MP.liveCover(box, MP.draftUrl(MY.username, d.name));
-  });
-}
-
-/**
- * 删掉一张草稿：先二次确认，再调 DELETE /api/sites/<用户名>/<站名>。
- * 只删草稿（卡片列表本来就只装草稿），正式站归个人主页「作品」管。
- */
-async function removeDraft(draft, btn) {
-  const ok = await MP.ask({
-    text: '删除草稿「' + (draft.title || draft.name) + '」？它下面的所有文件都会一起删掉，删了不能恢复。',
-    buttons: [
-      { key: 'cancel', label: '取消' },
-      { key: 'delete', label: '删除', primary: true },
-    ],
-  });
-  if (ok !== 'delete') return;
-
-  btn.disabled = true;
-  btn.textContent = '删除中…';
-  try {
-    await MP.api(MP.siteApiOf(MY.username, draft.name), { method: 'DELETE' });
-    forgetPending(draft.name);
-    await loadMine();
-    MP.toast('草稿已删除');
-  } catch (err) {
-    btn.disabled = false;
-    btn.textContent = '删除';
-    MP.alert(err.message || '删除失败');
+  /** 字节数转「12 MB」这种人看的单位。 */
+  mbLabel(bytes) {
+    const mb = bytes / 1024 / 1024;
+    return (mb >= 10 ? Math.round(mb) : Math.round(mb * 10) / 10) + ' MB';
   }
-}
 
-/**
- * 预览草稿：新标签页打开它的真实地址，和发布弹窗里的「预览」按钮完全一样。
- * 草稿只有作者本人带登录态能打开，所以这里不需要额外处理权限。
- */
-function previewDraft(draft) {
-  window.open(MP.draftUrl(MY.username, draft.name), '_blank', 'noopener');
-}
+  // ---------------------------------------------------------------- 草稿卡片
 
-/** 导出草稿：直接走浏览器下载，后端已经设了 Content-Disposition: attachment。 */
-function exportDraft(draft) {
-  location.href = MP.siteApiOf(MY.username, draft.name, '/export');
-}
+  renderDrafts() {
+    this.draftGrid.textContent = '';
 
-/** 打开发布弹窗；草稿只在服务端保留，发布成功/关窗都回来刷一遍卡片。 */
-function openPublish(draft) {
-  MP.publishDialog({
-    username: MY.username,
-    draft: {
-      name: draft.name,
-      title: draft.title || '',
-      description: draft.description || '',
-      tag: draft.tag || '',
-    },
-    onClosed: () => { loadMine().catch(() => {}); },
-  });
-}
+    if (!this.drafts.length) {
+      this.draftGrid.style.display = 'none';
+      this.draftEmpty.hidden = false;
+      return;
+    }
+    this.draftGrid.style.display = '';
+    this.draftEmpty.hidden = true;
 
-async function loadMine() {
-  const data = await MP.api('/api/sites');
-  if (data.username) MY.username = data.username;
-  if (typeof data.maxDrafts === 'number') MY.maxDrafts = data.maxDrafts;
-  // 上传上限随接口下发，前端先挡的那一关跟着服务端走，不会再出现「文案和实际闸门不一致」
-  if (data.limits) LIMITS = { ...LIMITS_FALLBACK, ...data.limits };
-  syncLimitCopy();
-  // 创作页只展示草稿：/api/sites 的 sites 仍只装正式站，草稿走 drafts 字段
-  drafts = data.drafts || [];
-  renderDrafts();
-}
+    this.drafts.forEach((d) => {
+      const card = document.createElement('div');
+      card.className = 'draftCard';
 
-/** 把接口下发的上限写进「投稿须知」，数字只在这一处出现。 */
-function syncLimitCopy() {
-  const line = document.getElementById('limitLine');
-  if (!line) return;
-  line.textContent = '单个文件 ≤ ' + mbLabel(LIMITS.fileBytes)
-    + '，一个页面最多 ' + LIMITS.filesPerSite + ' 个文件、合计 ' + mbLabel(LIMITS.siteTotalBytes)
-    + '，账号总计 ' + mbLabel(LIMITS.userTotalBytes);
-}
+      const box = document.createElement('div');
+      box.className = 'coverBox coverLink';
+      box.title = '在新标签页预览';
+      // 点封面 = 发布弹窗里那个「预览」按钮：新标签页打开草稿的真实页面
+      box.addEventListener('click', () => this.previewDraft(d));
+      card.appendChild(box);
 
-// ---------------------------------------------------------------- 残留草稿清理
+      const body = document.createElement('div');
+      body.className = 'draftBody';
 
-function readPending() {
-  try { return JSON.parse(localStorage.getItem(PENDING_KEY) || '[]'); } catch { return []; }
-}
-function writePending(list) {
-  try { localStorage.setItem(PENDING_KEY, JSON.stringify(list)); } catch { /* 无痕模式等 */ }
-}
-function rememberPending(name) {
-  writePending(readPending().concat([{ name, ts: Date.now() }]));
-}
-/** 续心跳：正在传的草稿不能被别处的清理逻辑当成残留删掉。 */
-function beatPending(name) {
-  writePending(readPending().map((it) => (
-    it.name === name ? { name, ts: Date.now() } : it
-  )));
-}
-function forgetPending(name) {
-  writePending(readPending().filter((it) => it.name !== name));
-}
+      const title = document.createElement('div');
+      title.className = 'draftTitle';
+      title.style.cursor = 'pointer';
+      title.textContent = d.title || '未命名草稿';
+      title.title = '打开工作区';
+      title.addEventListener('click', () => {
+        location.href = '/workspace/' + encodeURIComponent(d.name);
+      });
+      body.appendChild(title);
 
-/**
- * 把没传完就断了的草稿删掉。只认草稿，绝不碰正式站。
- * 心跳超过 30 秒没动的才算断：别的标签页正在传时会一直续心跳，不会被误删。
- */
-async function cleanLeftovers() {
-  const list = readPending();
-  if (!list.length) return false;
+      // 修改 = 发布弹窗里那个「AI 帮我改」：进工作台，对话 / 代码都在这儿改
+      const edit = document.createElement('button');
+      edit.type = 'button';
+      edit.className = 'tiny ghost';
+      edit.textContent = '修改';
+      edit.title = '进工作台改内容';
+      edit.addEventListener('click', () => {
+        location.href = '/workspace/' + encodeURIComponent(d.name);
+      });
+      body.appendChild(edit);
 
-  let removed = false;
-  const keep = [];
-  for (const it of list) {
-    if (Date.now() - (it.ts || 0) < PENDING_STALE_MS) { keep.push(it); continue; }
-    if (!drafts.some((d) => d.name === it.name)) continue;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'tiny';
+      btn.textContent = '发布';
+      btn.addEventListener('click', () => this.openPublish(d));
+      body.appendChild(btn);
+
+      // 删草稿：默认不显示，鼠标移上去才露面，免得一排卡片上全是删除按钮
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'tiny danger draftDel';
+      del.textContent = '删除';
+      del.title = '删除这个草稿';
+      del.addEventListener('click', () => this.removeDraft(d, del));
+      body.appendChild(del);
+
+      // 导出：把整站打成 zip 下载，和正式站导出的格式一致
+      const exp = document.createElement('button');
+      exp.type = 'button';
+      exp.className = 'tiny ghost draftDel';
+      exp.textContent = '导出';
+      exp.title = '把整站打包成 zip 下载';
+      exp.addEventListener('click', () => this.exportDraft(d));
+      body.appendChild(exp);
+
+      card.appendChild(body);
+      this.draftGrid.appendChild(card);
+
+      MP.liveCover(box, MP.draftUrl(this.MY.username, d.name));
+    });
+  }
+
+  /**
+   * 删掉一张草稿：先二次确认，再调 DELETE /api/sites/<用户名>/<站名>。
+   * 只删草稿（卡片列表本来就只装草稿），正式站归个人主页「作品」管。
+   */
+  async removeDraft(draft, btn) {
+    const ok = await MP.ask({
+      text: '删除草稿「' + (draft.title || draft.name) + '」？它下面的所有文件都会一起删掉，删了不能恢复。',
+      buttons: [
+        { key: 'cancel', label: '取消' },
+        { key: 'delete', label: '删除', primary: true },
+      ],
+    });
+    if (ok !== 'delete') return;
+
+    btn.disabled = true;
+    btn.textContent = '删除中…';
     try {
-      await MP.api(MP.siteApiOf(MY.username, it.name), { method: 'DELETE' });
-      removed = true;
-    } catch { /* 删不掉就留着，下次再试 */ }
-  }
-  writePending(keep);
-  return removed;
-}
-
-// ---------------------------------------------------------------- 选文件 / 拖放
-
-const JUNK_SEGMENTS = new Set([
-  'thumbs.db', 'desktop.ini', 'ehthumbs.db', 'ehthumbs_vista.db', '__macosx', 'node_modules',
-]);
-
-// 与 lib/sites.js 的 isValidSitePath 同口径：每段必须以字母或数字开头。
-// 不合规的一律在本地跳过 —— 传上去只会拿到 400，而原子上传会因此整单回滚。
-// 常见的：_done.marker、sass 的 _partials.scss、带空格的「Read Me.txt」、.git 之类。
-const PATH_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-
-function isBadPath(p) {
-  if (!p || p.length > 200) return true;
-  if (p.startsWith('/') || p.includes('\\')) return true;
-  return p.split('/').some(
-    (s) => !PATH_SEGMENT.test(s) || s === '.' || s === '..' || JUNK_SEGMENTS.has(s.toLowerCase()),
-  );
-}
-
-/**
- * 找出真正的「站点根」。选/拖文件夹时第一段目录名会被剥掉（它就是站点根），
- * 但如果选中的是网站的上一层目录，剥完还剩一层带中文/空格的目录名，
- * 每个文件传上去都会是「文件路径不合法」，原子上传因此整单回滚。
- *
- * 规则：看最浅的那批 HTML 在哪一层。
- *  - 就在根上（目录为空）→ 不用动，返回 ''；
- *  - 全在同一个非法目录里（如「产品分销管理后台模板_21252/」）→ 返回该目录，调用方剥掉；
- *  - 落在多个不同目录（选中了「后台」「测试网页」这种装着多个站的父目录）→ 返回 null，调用方拦下。
- * 目录名本身合法时一律不动，避免把「html 在子目录、资源在上一层」的正常站点拆散。
- */
-function siteRootOf(list) {
-  const htmls = list.filter((it) => /\.html?$/i.test(it.path));
-  if (!htmls.length) return '';
-
-  const depth = Math.min(...htmls.map((it) => it.path.split('/').length));
-  const dirs = new Set();
-  htmls.filter((it) => it.path.split('/').length === depth)
-    .forEach((it) => dirs.add(it.path.split('/').slice(0, -1).join('/')));
-
-  const roots = [...dirs];
-  if (roots.length === 1) {
-    const root = roots[0];
-    const segs = root.split('/');
-    if (!segs[0] || PATH_SEGMENT.test(segs[0])) return '';
-    // 只有所有文件都在这层目录下面，才能断定它是包装目录；
-    // 否则说明选中的是装着多个站的父目录（这层目录只是其中一个站），交给调用方拦下
-    return list.every((it) => it.path.startsWith(root + '/')) ? root : null;
-  }
-  // 多个候选根：只有当它们全部以非法段开头时才判定为「选到了父目录」
-  return roots.every((r) => !PATH_SEGMENT.test(r.split('/')[0])) ? null : '';
-}
-
-function setProg(text) {
-  if (text) {
-    prog.hidden = false;
-    prog.textContent = text;
-  } else {
-    prog.hidden = true;
-    prog.textContent = '';
-  }
-}
-
-/** 清掉当前这批选择，把拖放区恢复成初始文案。 */
-function resetPickUI() {
-  picked = [];
-  pickedMode = null;
-  pickList.hidden = true;
-  pickList.textContent = '';
-  dropTitle.textContent = DROP_HINT;
-}
-
-/** 收下这批文件，判定上传模式，然后立刻开始上传。 */
-function applyPick(list, source) {
-  if (busy) return;
-
-  if (!list.length) {
-    resetPickUI();
-    MP.alert('这里没有可以上传的文件');
-    return;
+      await MP.api(MP.siteApiOf(this.MY.username, draft.name), { method: 'DELETE' });
+      this.forgetPending(draft.name);
+      await this.loadMine();
+      MP.toast('草稿已删除');
+    } catch (err) {
+      btn.disabled = false;
+      btn.textContent = '删除';
+      MP.alert(err.message || '删除失败');
+    }
   }
 
-  const onlyOneHtml = source !== 'folder' && list.length === 1 && /\.html?$/i.test(list[0].path);
-  const onlyOneZip = list.length === 1 && /\.zip$/i.test(list[0].path);
+  /**
+   * 预览草稿：新标签页打开它的真实地址，和发布弹窗里的「预览」按钮完全一样。
+   * 草稿只有作者本人带登录态能打开，所以这里不需要额外处理权限。
+   */
+  previewDraft(draft) {
+    window.open(MP.draftUrl(this.MY.username, draft.name), '_blank', 'noopener');
+  }
 
-  // 路径不合规的在本地就剔掉：服务端会 400，而「全有或全无」会因此整单回滚
-  let skipped = [];
-  let items = list;
-  if (onlyOneHtml) {
-    // 单个 HTML 一律落成入口 index.html，源文件名不合规也无所谓
-    picked = [{ path: 'index.html', file: list[0].file }];
-    pickedMode = 'single';
-  } else if (onlyOneZip) {
-    // zip 的包体不走路径校验，包内条目由服务端逐个过滤
-    picked = list;
-    pickedMode = 'zip';
-  } else {
-    // 选/拖的是网站的上一层目录时，剥掉多出来的那层目录名，让站点根落在模板目录上
-    const root = siteRootOf(list);
-    if (root === null) {
-      resetPickUI();
+  /** 导出草稿：直接走浏览器下载，后端已经设了 Content-Disposition: attachment。 */
+  exportDraft(draft) {
+    location.href = MP.siteApiOf(this.MY.username, draft.name, '/export');
+  }
+
+  /** 打开发布弹窗；草稿只在服务端保留，发布成功/关窗都回来刷一遍卡片。 */
+  openPublish(draft) {
+    MP.publishDialog({
+      username: this.MY.username,
+      draft: {
+        name: draft.name,
+        title: draft.title || '',
+        description: draft.description || '',
+        tag: draft.tag || '',
+      },
+      onClosed: () => { this.loadMine().catch(() => {}); },
+    });
+  }
+
+  async loadMine() {
+    const data = await MP.api('/api/sites');
+    if (data.username) this.MY.username = data.username;
+    if (typeof data.maxDrafts === 'number') this.MY.maxDrafts = data.maxDrafts;
+    // 上传上限随接口下发，前端先挡的那一关跟着服务端走，不会再出现「文案和实际闸门不一致」
+    if (data.limits) this.LIMITS = { ...this.LIMITS_FALLBACK, ...data.limits };
+    this.syncLimitCopy();
+    // 创作页只展示草稿：/api/sites 的 sites 仍只装正式站，草稿走 drafts 字段
+    this.drafts = data.drafts || [];
+    this.renderDrafts();
+  }
+
+  /** 把接口下发的上限写进「投稿须知」，数字只在这一处出现。 */
+  syncLimitCopy() {
+    const line = document.getElementById('limitLine');
+    if (!line) return;
+    line.textContent = '单个文件 ≤ ' + this.mbLabel(this.LIMITS.fileBytes)
+      + '，一个页面最多 ' + this.LIMITS.filesPerSite + ' 个文件、合计 ' + this.mbLabel(this.LIMITS.siteTotalBytes)
+      + '，账号总计 ' + this.mbLabel(this.LIMITS.userTotalBytes);
+  }
+
+  // ---------------------------------------------------------------- 残留草稿清理
+
+  readPending() {
+    try { return JSON.parse(localStorage.getItem(this.PENDING_KEY) || '[]'); } catch { return []; }
+  }
+
+  writePending(list) {
+    try { localStorage.setItem(this.PENDING_KEY, JSON.stringify(list)); } catch { /* 无痕模式等 */ }
+  }
+
+  rememberPending(name) {
+    this.writePending(this.readPending().concat([{ name, ts: Date.now() }]));
+  }
+
+  /** 续心跳：正在传的草稿不能被别处的清理逻辑当成残留删掉。 */
+  beatPending(name) {
+    this.writePending(this.readPending().map((it) => (
+      it.name === name ? { name, ts: Date.now() } : it
+    )));
+  }
+
+  forgetPending(name) {
+    this.writePending(this.readPending().filter((it) => it.name !== name));
+  }
+
+  /**
+   * 把没传完就断了的草稿删掉。只认草稿，绝不碰正式站。
+   * 心跳超过 30 秒没动的才算断：别的标签页正在传时会一直续心跳，不会被误删。
+   */
+  async cleanLeftovers() {
+    const list = this.readPending();
+    if (!list.length) return false;
+
+    let removed = false;
+    const keep = [];
+    for (const it of list) {
+      if (Date.now() - (it.ts || 0) < this.PENDING_STALE_MS) { keep.push(it); continue; }
+      if (!this.drafts.some((d) => d.name === it.name)) continue;
+      try {
+        await MP.api(MP.siteApiOf(this.MY.username, it.name), { method: 'DELETE' });
+        removed = true;
+      } catch { /* 删不掉就留着，下次再试 */ }
+    }
+    this.writePending(keep);
+    return removed;
+  }
+
+  // ---------------------------------------------------------------- 选文件 / 拖放
+
+  isBadPath(p) {
+    if (!p || p.length > 200) return true;
+    if (p.startsWith('/') || p.includes('\\')) return true;
+    return p.split('/').some(
+      (s) => !this.PATH_SEGMENT.test(s) || s === '.' || s === '..' || this.JUNK_SEGMENTS.has(s.toLowerCase()),
+    );
+  }
+
+  /**
+   * 找出真正的「站点根」。选/拖文件夹时第一段目录名会被剥掉（它就是站点根），
+   * 但如果选中的是网站的上一层目录，剥完还剩一层带中文/空格的目录名，
+   * 每个文件传上去都会是「文件路径不合法」，原子上传因此整单回滚。
+   *
+   * 规则：看最浅的那批 HTML 在哪一层。
+   *  - 就在根上（目录为空）→ 不用动，返回 ''；
+   *  - 全在同一个非法目录里（如「产品分销管理后台模板_21252/」）→ 返回该目录，调用方剥掉；
+   *  - 落在多个不同目录（选中了「后台」「测试网页」这种装着多个站的父目录）→ 返回 null，调用方拦下。
+   * 目录名本身合法时一律不动，避免把「html 在子目录、资源在上一层」的正常站点拆散。
+   */
+  siteRootOf(list) {
+    const htmls = list.filter((it) => /\.html?$/i.test(it.path));
+    if (!htmls.length) return '';
+
+    const depth = Math.min(...htmls.map((it) => it.path.split('/').length));
+    const dirs = new Set();
+    htmls.filter((it) => it.path.split('/').length === depth)
+      .forEach((it) => dirs.add(it.path.split('/').slice(0, -1).join('/')));
+
+    const roots = [...dirs];
+    if (roots.length === 1) {
+      const root = roots[0];
+      const segs = root.split('/');
+      if (!segs[0] || this.PATH_SEGMENT.test(segs[0])) return '';
+      // 只有所有文件都在这层目录下面，才能断定它是包装目录；
+      // 否则说明选中的是装着多个站的父目录（这层目录只是其中一个站），交给调用方拦下
+      return list.every((it) => it.path.startsWith(root + '/')) ? root : null;
+    }
+    // 多个候选根：只有当它们全部以非法段开头时才判定为「选到了父目录」
+    return roots.every((r) => !this.PATH_SEGMENT.test(r.split('/')[0])) ? null : '';
+  }
+
+  setProg(text) {
+    if (text) {
+      this.prog.hidden = false;
+      this.prog.textContent = text;
+    } else {
+      this.prog.hidden = true;
+      this.prog.textContent = '';
+    }
+  }
+
+  /** 清掉当前这批选择，把拖放区恢复成初始文案。 */
+  resetPickUI() {
+    this.picked = [];
+    this.pickedMode = null;
+    this.pickList.hidden = true;
+    this.pickList.textContent = '';
+    this.dropTitle.textContent = this.DROP_HINT;
+  }
+
+  /** 收下这批文件，判定上传模式，然后立刻开始上传。 */
+  applyPick(list, source) {
+    if (this.busy) return;
+
+    if (!list.length) {
+      this.resetPickUI();
+      MP.alert('这里没有可以上传的文件');
+      return;
+    }
+
+    const onlyOneHtml = source !== 'folder' && list.length === 1 && /\.html?$/i.test(list[0].path);
+    const onlyOneZip = list.length === 1 && /\.zip$/i.test(list[0].path);
+
+    // 路径不合规的在本地就剔掉：服务端会 400，而「全有或全无」会因此整单回滚
+    let skipped = [];
+    let items = list;
+    if (onlyOneHtml) {
+      // 单个 HTML 一律落成入口 index.html，源文件名不合规也无所谓
+      this.picked = [{ path: 'index.html', file: list[0].file }];
+      this.pickedMode = 'single';
+    } else if (onlyOneZip) {
+      // zip 的包体不走路径校验，包内条目由服务端逐个过滤
+      this.picked = list;
+      this.pickedMode = 'zip';
+    } else {
+      // 选/拖的是网站的上一层目录时，剥掉多出来的那层目录名，让站点根落在模板目录上
+      const root = this.siteRootOf(list);
+      if (root === null) {
+        this.resetPickUI();
+        MP.alert(
+          '这个文件夹里的页面不在同一层，没法确定站点根在哪。\n'
+          + '请直接选（拖）目标站点自己的那个文件夹，比如「产品分销管理后台模板_21252」，'
+          + '而不是它上一层的「后台」；也可以把它打成 zip 再选。',
+        );
+        return;
+      }
+      if (root) {
+        const cut = root.length + 1;
+        items = list
+          .filter((it) => it.path.startsWith(root + '/'))
+          .map((it) => ({ path: it.path.slice(cut), file: it.file }));
+      }
+
+      // 顺手剔掉 0 字节文件：服务端会以「文件内容是空的」拒收，同样会触发整单回滚
+      skipped = items.filter((it) => this.isBadPath(it.path) || it.file.size === 0);
+      this.picked = items.filter((it) => !this.isBadPath(it.path) && it.file.size > 0);
+      this.pickedMode = 'multi';
+    }
+
+    if (!this.picked.length) {
+      this.resetPickUI();
       MP.alert(
-        '这个文件夹里的页面不在同一层，没法确定站点根在哪。\n'
-        + '请直接选（拖）目标站点自己的那个文件夹，比如「产品分销管理后台模板_21252」，'
-        + '而不是它上一层的「后台」；也可以把它打成 zip 再选。',
+        '这些文件都没法传：\n' + skipped.slice(0, 3).map((it) => it.path).join('\n')
+        + (skipped.length > 3 ? '\n…' : '')
+        + '\n\n路径每段必须字母或数字开头、不能含空格，隐藏文件（. 或 _ 开头）和空文件会跳过。',
       );
       return;
     }
-    if (root) {
-      const cut = root.length + 1;
-      items = list
-        .filter((it) => it.path.startsWith(root + '/'))
-        .map((it) => ({ path: it.path.slice(cut), file: it.file }));
+
+    this.dropTitle.textContent = this.pickedMode === 'zip' ? this.picked[0].path : this.picked.length + ' 个文件';
+
+    this.pickList.hidden = false;
+    this.pickList.textContent = '';
+    items.slice(0, 100).forEach((it) => {
+      const line = document.createElement('div');
+      line.textContent = (it.path || it.file.name) + '（' + it.file.size + ' B）';
+      this.pickList.appendChild(line);
+    });
+    if (items.length > 100) {
+      const more = document.createElement('div');
+      more.textContent = '…还有 ' + (items.length - 100) + ' 个文件';
+      this.pickList.appendChild(more);
+    }
+    if (skipped.length) {
+      const note = document.createElement('div');
+      note.className = 'pickSkip';
+      note.textContent = '已跳过 ' + skipped.length + ' 个没法传的文件（如 ' + skipped[0].path + '）';
+      this.pickList.appendChild(note);
     }
 
-    // 顺手剔掉 0 字节文件：服务端会以「文件内容是空的」拒收，同样会触发整单回滚
-    skipped = items.filter((it) => isBadPath(it.path) || it.file.size === 0);
-    picked = items.filter((it) => !isBadPath(it.path) && it.file.size > 0);
-    pickedMode = 'multi';
+    this.startUpload();
   }
 
-  if (!picked.length) {
-    resetPickUI();
-    MP.alert(
-      '这些文件都没法传：\n' + skipped.slice(0, 3).map((it) => it.path).join('\n')
-      + (skipped.length > 3 ? '\n…' : '')
-      + '\n\n路径每段必须字母或数字开头、不能含空格，隐藏文件（. 或 _ 开头）和空文件会跳过。',
-    );
-    return;
+  // 拖放：文件直接读，文件夹用 webkitGetAsEntry 递归展开
+
+  readAllEntries(reader) {
+    return new Promise((resolve, reject) => {
+      const all = [];
+      (function next() {
+        // readEntries 每次最多返回 100 条，读到空为止
+        reader.readEntries((entries) => {
+          if (entries.length === 0) { resolve(all); return; }
+          all.push(...entries);
+          next();
+        }, reject);
+      })();
+    });
   }
 
-  dropTitle.textContent = pickedMode === 'zip' ? picked[0].path : picked.length + ' 个文件';
-
-  pickList.hidden = false;
-  pickList.textContent = '';
-  items.slice(0, 100).forEach((it) => {
-    const line = document.createElement('div');
-    line.textContent = (it.path || it.file.name) + '（' + it.file.size + ' B）';
-    pickList.appendChild(line);
-  });
-  if (items.length > 100) {
-    const more = document.createElement('div');
-    more.textContent = '…还有 ' + (items.length - 100) + ' 个文件';
-    pickList.appendChild(more);
-  }
-  if (skipped.length) {
-    const note = document.createElement('div');
-    note.className = 'pickSkip';
-    note.textContent = '已跳过 ' + skipped.length + ' 个没法传的文件（如 ' + skipped[0].path + '）';
-    pickList.appendChild(note);
+  async walkEntry(entry) {
+    if (entry.isFile) {
+      const file = await new Promise((res, rej) => entry.file(res, rej));
+      // fullPath 形如「/站点名/css/style.css」，去掉最前面的文件夹名才是站内相对路径；
+      // 直接拖单个文件时是「/foo.html」，回退用文件名
+      const parts = entry.fullPath.split('/').filter(Boolean);
+      const rel = parts.length > 1 ? parts.slice(1).join('/') : file.name;
+      return [{ path: rel, file, fromDir: parts.length > 1 }];
+    }
+    const out = [];
+    for (const child of await this.readAllEntries(entry.createReader())) {
+      out.push(...await this.walkEntry(child));
+    }
+    return out;
   }
 
-  startUpload();
-}
+  // ---------------------------------------------------------------- 上传（全有或全无）
 
-document.getElementById('pickFiles').addEventListener('click', () => { if (!busy) fileInput.click(); });
-document.getElementById('pickFolder').addEventListener('click', () => { if (!busy) folderInput.click(); });
+  /** 上传前先在本地过一遍，注定失败的包不建草稿。 */
+  precheck() {
+    if (!this.MY.username) return '页面还在加载，稍等一下再拖';
+    if (!this.picked.length) return '先把要发布的文件拖进来';
+    if (this.drafts.length >= this.MY.maxDrafts) {
+      return '草稿太多了（上限 ' + this.MY.maxDrafts + ' 个），先去工作区用「发布」腾一个位置';
+    }
 
-fileInput.addEventListener('change', () => {
-  const list = Array.from(fileInput.files || []).map((f) => ({ path: f.name, file: f }));
-  fileInput.value = '';
-  applyPick(list, 'files');
-});
+    if (this.pickedMode === 'zip') {
+      if (this.picked[0].file.size > this.LIMITS.zipBytes) return 'zip 包太大了，上限 ' + this.mbLabel(this.LIMITS.zipBytes);
+      return null;
+    }
 
-folderInput.addEventListener('change', () => {
-  const list = [];
-  for (const f of Array.from(folderInput.files || [])) {
-    // webkitRelativePath 形如「文件夹名/css/style.css」，去掉第一段
-    const rel = (f.webkitRelativePath || '').split('/').slice(1).join('/');
-    if (!rel) continue;
-    list.push({ path: rel, file: f });
-  }
-  folderInput.value = '';
-  applyPick(list, 'folder');
-});
+    if (!this.picked.some((it) => /\.html?$/i.test(it.path))) return '至少要有一个 HTML 文件作为页面';
+    if (this.picked.length > this.LIMITS.filesPerSite) {
+      return '文件太多了，一个页面最多 ' + this.LIMITS.filesPerSite + ' 个文件';
+    }
 
-// 拖放：文件直接读，文件夹用 webkitGetAsEntry 递归展开
-
-function readAllEntries(reader) {
-  return new Promise((resolve, reject) => {
-    const all = [];
-    (function next() {
-      // readEntries 每次最多返回 100 条，读到空为止
-      reader.readEntries((entries) => {
-        if (entries.length === 0) { resolve(all); return; }
-        all.push(...entries);
-        next();
-      }, reject);
-    })();
-  });
-}
-
-async function walkEntry(entry) {
-  if (entry.isFile) {
-    const file = await new Promise((res, rej) => entry.file(res, rej));
-    // fullPath 形如「/站点名/css/style.css」，去掉最前面的文件夹名才是站内相对路径；
-    // 直接拖单个文件时是「/foo.html」，回退用文件名
-    const parts = entry.fullPath.split('/').filter(Boolean);
-    const rel = parts.length > 1 ? parts.slice(1).join('/') : file.name;
-    return [{ path: rel, file, fromDir: parts.length > 1 }];
-  }
-  const out = [];
-  for (const child of await readAllEntries(entry.createReader())) {
-    out.push(...await walkEntry(child));
-  }
-  return out;
-}
-
-['dragenter', 'dragover'].forEach((type) => {
-  drop.addEventListener(type, (e) => {
-    e.preventDefault();
-    if (busy) return;
-    drop.classList.add('over');
-  });
-});
-
-drop.addEventListener('dragleave', (e) => {
-  // 在子元素之间移动也会触发 dragleave，relatedTarget 还在拖放区里就忽略
-  if (e.relatedTarget && drop.contains(e.relatedTarget)) return;
-  drop.classList.remove('over');
-});
-drop.addEventListener('dragend', () => drop.classList.remove('over'));
-
-// 拖到拖放区外面时也别让浏览器直接打开这个文件
-['dragover', 'drop'].forEach((type) => {
-  window.addEventListener(type, (e) => {
-    if (!drop.contains(e.target)) e.preventDefault();
-  });
-});
-
-drop.addEventListener('drop', async (e) => {
-  e.preventDefault();
-  drop.classList.remove('over');
-  if (busy) return;
-
-  const items = e.dataTransfer && e.dataTransfer.items;
-  const entries = items
-    ? Array.from(items).map((it) => it.webkitGetAsEntry && it.webkitGetAsEntry()).filter(Boolean)
-    : [];
-
-  if (entries.length === 0) {
-    // 兜底：拿不到 entry 就当散文件处理
-    const files = Array.from((e.dataTransfer && e.dataTransfer.files) || []);
-    applyPick(files.map((f) => ({ path: f.name, file: f })), 'files');
-    return;
-  }
-
-  dropTitle.textContent = '正在读取拖入的内容…';
-  try {
-    const list = [];
-    for (const entry of entries) list.push(...await walkEntry(entry));
-    const source = list.some((it) => it.fromDir) ? 'folder' : 'files';
-    applyPick(list, source);
-  } catch (err) {
-    resetPickUI();
-    MP.alert('读取拖入的内容失败：' + err.message);
-  }
-});
-
-// 点拖放区的空白处也能开选文件；按钮和文件清单各有自己的行为
-drop.addEventListener('click', (e) => {
-  if (busy) return;
-  if (e.target.closest('button') || e.target.closest('.pickList')) return;
-  fileInput.click();
-});
-
-// ---------------------------------------------------------------- 上传（全有或全无）
-
-/** 上传前先在本地过一遍，注定失败的包不建草稿。 */
-function precheck() {
-  if (!MY.username) return '页面还在加载，稍等一下再拖';
-  if (!picked.length) return '先把要发布的文件拖进来';
-  if (drafts.length >= MY.maxDrafts) {
-    return '草稿太多了（上限 ' + MY.maxDrafts + ' 个），先去工作区用「发布」腾一个位置';
-  }
-
-  if (pickedMode === 'zip') {
-    if (picked[0].file.size > LIMITS.zipBytes) return 'zip 包太大了，上限 ' + mbLabel(LIMITS.zipBytes);
+    let total = 0;
+    for (const it of this.picked) {
+      if (it.file.size > this.LIMITS.fileBytes) {
+        return it.path + ' 超过单文件上限 ' + this.mbLabel(this.LIMITS.fileBytes);
+      }
+      total += it.file.size;
+      if (total > this.LIMITS.siteTotalBytes) return '文件总大小超过 ' + this.mbLabel(this.LIMITS.siteTotalBytes);
+    }
+    // 账号总量也要看：单人 100 MB 额度，上传前先算一遍，别传到最后几个文件才 413
+    const used = Number(this.LIMITS.storageUsedBytes || 0);
+    if (used + total > this.LIMITS.userTotalBytes) {
+      return '账号容量不够了（已用 ' + this.mbLabel(used) + ' / ' + this.mbLabel(this.LIMITS.userTotalBytes)
+        + '），先删掉一些页面或文件再传';
+    }
     return null;
   }
 
-  if (!picked.some((it) => /\.html?$/i.test(it.path))) return '至少要有一个 HTML 文件作为页面';
-  if (picked.length > LIMITS.filesPerSite) {
-    return '文件太多了，一个页面最多 ' + LIMITS.filesPerSite + ' 个文件';
-  }
+  /** 上传站点里的一个文件；返回 undefined 表示成功，失败抛错。 */
+  async uploadOne(siteName, item) {
+    const url = MP.siteApiOf(this.MY.username, siteName, '/files') + '?path=' + encodeURIComponent(item.path);
 
-  let total = 0;
-  for (const it of picked) {
-    if (it.file.size > LIMITS.fileBytes) {
-      return it.path + ' 超过单文件上限 ' + mbLabel(LIMITS.fileBytes);
-    }
-    total += it.file.size;
-    if (total > LIMITS.siteTotalBytes) return '文件总大小超过 ' + mbLabel(LIMITS.siteTotalBytes);
-  }
-  // 账号总量也要看：单人 100 MB 额度，上传前先算一遍，别传到最后几个文件才 413
-  const used = Number(LIMITS.storageUsedBytes || 0);
-  if (used + total > LIMITS.userTotalBytes) {
-    return '账号容量不够了（已用 ' + mbLabel(used) + ' / ' + mbLabel(LIMITS.userTotalBytes)
-      + '），先删掉一些页面或文件再传';
-  }
-  return null;
-}
-
-/** 上传站点里的一个文件；返回 undefined 表示成功，失败抛错。 */
-async function uploadOne(siteName, item) {
-  const url = MP.siteApiOf(MY.username, siteName, '/files') + '?path=' + encodeURIComponent(item.path);
-
-  for (let attempt = 1; attempt <= 3; attempt++) {
-    let err = null;
-    try {
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/octet-stream' },
-        body: await item.file.arrayBuffer(),
-      });
-      const type = res.headers.get('content-type') || '';
-      // 路由没命中时回的是 HTML 错误页，直接 json() 会抛看不懂的解析错误
-      if (!type.includes('application/json')) {
-        throw Object.assign(new Error('服务端返回异常（HTTP ' + res.status + '）'), { fatal: true });
-      }
-      const data = await res.json();
-      if (res.ok && data.ok) return;
-      throw Object.assign(new Error(data.message || ('上传失败（' + res.status + '）')), {
-        fatal: res.status < 500,
-      });
-    } catch (e) {
-      err = e;
-    }
-    // 4xx 是业务错误，重试没意义；网络抖动和 5xx 再试两次
-    if (err.fatal || attempt === 3) throw err;
-    await new Promise((r) => setTimeout(r, 400 * attempt));
-  }
-}
-
-/** 多文件：3 路并发，任一文件失败就整体中止（已传的部分靠删站回收）。 */
-async function uploadFiles(siteName) {
-  const total = picked.length;
-  const queue = picked.slice();
-  let cursor = 0;
-  let done = 0;
-  let failure = null;
-
-  const worker = async () => {
-    for (;;) {
-      if (failure) return;
-      const i = cursor++;
-      if (i >= queue.length) return;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      let err = null;
       try {
-        await uploadOne(siteName, queue[i]);
-        done++;
-        setProg('上传中 ' + done + '/' + total);
-      } catch (err) {
-        // 带上具体文件路径：只报「文件路径不合法」时根本看不出是哪个文件、哪一段目录名有问题
-        failure = failure || new Error(queue[i].path + '：' + (err.message || '上传失败'));
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/octet-stream' },
+          body: await item.file.arrayBuffer(),
+        });
+        const type = res.headers.get('content-type') || '';
+        // 路由没命中时回的是 HTML 错误页，直接 json() 会抛看不懂的解析错误
+        if (!type.includes('application/json')) {
+          throw Object.assign(new Error('服务端返回异常（HTTP ' + res.status + '）'), { fatal: true });
+        }
+        const data = await res.json();
+        if (res.ok && data.ok) return;
+        throw Object.assign(new Error(data.message || ('上传失败（' + res.status + '）')), {
+          fatal: res.status < 500,
+        });
+      } catch (e) {
+        err = e;
+      }
+      // 4xx 是业务错误，重试没意义；网络抖动和 5xx 再试两次
+      if (err.fatal || attempt === 3) throw err;
+      await new Promise((r) => setTimeout(r, 400 * attempt));
+    }
+  }
+
+  /** 多文件：3 路并发，任一文件失败就整体中止（已传的部分靠删站回收）。 */
+  async uploadFiles(siteName) {
+    const total = this.picked.length;
+    const queue = this.picked.slice();
+    let cursor = 0;
+    let done = 0;
+    let failure = null;
+
+    const worker = async () => {
+      for (;;) {
+        if (failure) return;
+        const i = cursor++;
+        if (i >= queue.length) return;
+        try {
+          await this.uploadOne(siteName, queue[i]);
+          done++;
+          this.setProg('上传中 ' + done + '/' + total);
+        } catch (err) {
+          // 带上具体文件路径：只报「文件路径不合法」时根本看不出是哪个文件、哪一段目录名有问题
+          failure = failure || new Error(queue[i].path + '：' + (err.message || '上传失败'));
+          return;
+        }
+      }
+    };
+
+    await Promise.all(Array.from({ length: Math.min(3, queue.length) }, worker));
+    if (failure) throw failure;
+  }
+
+  /** zip：服务端在一个事务里解压 + 全量写入，天然不会留下半成品。 */
+  async uploadZip(siteName) {
+    this.setProg('正在解压…');
+    const res = await fetch(MP.siteApiOf(this.MY.username, siteName, '/zip'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/zip' },
+      body: await this.picked[0].file.arrayBuffer(),
+    });
+    const type = res.headers.get('content-type') || '';
+    if (!type.includes('application/json')) throw new Error('服务端返回异常（HTTP ' + res.status + '）');
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw new Error(data.message || '上传失败');
+  }
+
+  /** 中断/失败时把刚建的草稿整张删掉，做到「什么都没留下」。 */
+  async discardDraft(name) {
+    try {
+      await MP.api(MP.siteApiOf(this.MY.username, name), { method: 'DELETE' });
+    } catch { /* 尽力而为，删不掉就交给下次进页面时的清理 */ }
+    this.forgetPending(name);
+  }
+
+  async startUpload() {
+    const problem = this.precheck();
+    if (problem) {
+      this.resetPickUI();
+      MP.alert(problem);
+      return;
+    }
+
+    this.busy = true;
+    this.drop.classList.add('busy');
+    this.dropTitle.textContent = '准备上传…';
+    this.setProg(this.pickedMode === 'zip' ? '正在准备' : '上传中 0/' + this.picked.length);
+
+    let tempName = null;
+    let beat = null;
+    try {
+      const created = await MP.createDraft();
+      tempName = created.site && created.site.name;
+      if (!tempName) throw new Error('建草稿失败，请稍后再试');
+      this.rememberPending(tempName);
+      // 上传期间一直续心跳，别的标签页的清理逻辑就不会把这张在传的草稿删掉
+      beat = setInterval(() => { if (tempName) this.beatPending(tempName); }, this.PENDING_BEAT_MS);
+
+      // 新建草稿自带一张占位 index.html，先删掉，免得盖住真正上传的入口页
+      await MP.api(MP.siteApiOf(this.MY.username, tempName, '/files') + '?path=index.html', { method: 'DELETE' })
+        .catch(() => {});
+
+      if (this.pickedMode === 'zip') await this.uploadZip(tempName);
+      else await this.uploadFiles(tempName);
+
+      const draftName = tempName;
+      tempName = null;          // 成功了，不再回滚
+      this.forgetPending(draftName);
+
+      this.setProg('');
+      this.resetPickUI();
+      await this.loadMine();
+
+      const draft = this.drafts.find((d) => d.name === draftName);
+      this.openPublish(draft || { name: draftName, title: '', description: '', tag: '' });
+    } catch (err) {
+      if (tempName) await this.discardDraft(tempName);
+      this.setProg('');
+      this.resetPickUI();
+      MP.alert((err && err.message ? err.message : '上传失败') + '\n这次没有保存任何东西，可以重新拖一次。');
+    } finally {
+      if (beat) clearInterval(beat);
+      this.busy = false;
+      this.drop.classList.remove('busy');
+      this.dropTitle.textContent = this.DROP_HINT;
+    }
+  }
+
+  // ---------------------------------------------------------------- 启动
+
+  init() {
+    MP.topbar({ active: 'create' });
+
+    document.getElementById('pickFiles').addEventListener('click', () => { if (!this.busy) this.fileInput.click(); });
+    document.getElementById('pickFolder').addEventListener('click', () => { if (!this.busy) this.folderInput.click(); });
+
+    this.fileInput.addEventListener('change', () => {
+      const list = Array.from(this.fileInput.files || []).map((f) => ({ path: f.name, file: f }));
+      this.fileInput.value = '';
+      this.applyPick(list, 'files');
+    });
+
+    this.folderInput.addEventListener('change', () => {
+      const list = [];
+      for (const f of Array.from(this.folderInput.files || [])) {
+        // webkitRelativePath 形如「文件夹名/css/style.css」，去掉第一段
+        const rel = (f.webkitRelativePath || '').split('/').slice(1).join('/');
+        if (!rel) continue;
+        list.push({ path: rel, file: f });
+      }
+      this.folderInput.value = '';
+      this.applyPick(list, 'folder');
+    });
+
+    ['dragenter', 'dragover'].forEach((type) => {
+      this.drop.addEventListener(type, (e) => {
+        e.preventDefault();
+        if (this.busy) return;
+        this.drop.classList.add('over');
+      });
+    });
+
+    this.drop.addEventListener('dragleave', (e) => {
+      // 在子元素之间移动也会触发 dragleave，relatedTarget 还在拖放区里就忽略
+      if (e.relatedTarget && this.drop.contains(e.relatedTarget)) return;
+      this.drop.classList.remove('over');
+    });
+    this.drop.addEventListener('dragend', () => this.drop.classList.remove('over'));
+
+    // 拖到拖放区外面时也别让浏览器直接打开这个文件
+    ['dragover', 'drop'].forEach((type) => {
+      window.addEventListener(type, (e) => {
+        if (!this.drop.contains(e.target)) e.preventDefault();
+      });
+    });
+
+    this.drop.addEventListener('drop', async (e) => {
+      e.preventDefault();
+      this.drop.classList.remove('over');
+      if (this.busy) return;
+
+      const items = e.dataTransfer && e.dataTransfer.items;
+      const entries = items
+        ? Array.from(items).map((it) => it.webkitGetAsEntry && it.webkitGetAsEntry()).filter(Boolean)
+        : [];
+
+      if (entries.length === 0) {
+        // 兜底：拿不到 entry 就当散文件处理
+        const files = Array.from((e.dataTransfer && e.dataTransfer.files) || []);
+        this.applyPick(files.map((f) => ({ path: f.name, file: f })), 'files');
         return;
       }
-    }
-  };
 
-  await Promise.all(Array.from({ length: Math.min(3, queue.length) }, worker));
-  if (failure) throw failure;
-}
+      this.dropTitle.textContent = '正在读取拖入的内容…';
+      try {
+        const list = [];
+        for (const entry of entries) list.push(...await this.walkEntry(entry));
+        const source = list.some((it) => it.fromDir) ? 'folder' : 'files';
+        this.applyPick(list, source);
+      } catch (err) {
+        this.resetPickUI();
+        MP.alert('读取拖入的内容失败：' + err.message);
+      }
+    });
 
-/** zip：服务端在一个事务里解压 + 全量写入，天然不会留下半成品。 */
-async function uploadZip(siteName) {
-  setProg('正在解压…');
-  const res = await fetch(MP.siteApiOf(MY.username, siteName, '/zip'), {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/zip' },
-    body: await picked[0].file.arrayBuffer(),
-  });
-  const type = res.headers.get('content-type') || '';
-  if (!type.includes('application/json')) throw new Error('服务端返回异常（HTTP ' + res.status + '）');
-  const data = await res.json();
-  if (!res.ok || !data.ok) throw new Error(data.message || '上传失败');
-}
+    // 点拖放区的空白处也能开选文件；按钮和文件清单各有自己的行为
+    this.drop.addEventListener('click', (e) => {
+      if (this.busy) return;
+      if (e.target.closest('button') || e.target.closest('.pickList')) return;
+      this.fileInput.click();
+    });
 
-/** 中断/失败时把刚建的草稿整张删掉，做到「什么都没留下」。 */
-async function discardDraft(name) {
-  try {
-    await MP.api(MP.siteApiOf(MY.username, name), { method: 'DELETE' });
-  } catch { /* 尽力而为，删不掉就交给下次进页面时的清理 */ }
-  forgetPending(name);
-}
+    document.getElementById('newBtn').addEventListener('click', () => { location.href = '/new'; });
 
-async function startUpload() {
-  const problem = precheck();
-  if (problem) {
-    resetPickUI();
-    MP.alert(problem);
-    return;
-  }
-
-  busy = true;
-  drop.classList.add('busy');
-  dropTitle.textContent = '准备上传…';
-  setProg(pickedMode === 'zip' ? '正在准备' : '上传中 0/' + picked.length);
-
-  let tempName = null;
-  let beat = null;
-  try {
-    const created = await MP.createDraft();
-    tempName = created.site && created.site.name;
-    if (!tempName) throw new Error('建草稿失败，请稍后再试');
-    rememberPending(tempName);
-    // 上传期间一直续心跳，别的标签页的清理逻辑就不会把这张在传的草稿删掉
-    beat = setInterval(() => { if (tempName) beatPending(tempName); }, PENDING_BEAT_MS);
-
-    // 新建草稿自带一张占位 index.html，先删掉，免得盖住真正上传的入口页
-    await MP.api(MP.siteApiOf(MY.username, tempName, '/files') + '?path=index.html', { method: 'DELETE' })
-      .catch(() => {});
-
-    if (pickedMode === 'zip') await uploadZip(tempName);
-    else await uploadFiles(tempName);
-
-    const draftName = tempName;
-    tempName = null;          // 成功了，不再回滚
-    forgetPending(draftName);
-
-    setProg('');
-    resetPickUI();
-    await loadMine();
-
-    const draft = drafts.find((d) => d.name === draftName);
-    openPublish(draft || { name: draftName, title: '', description: '', tag: '' });
-  } catch (err) {
-    if (tempName) await discardDraft(tempName);
-    setProg('');
-    resetPickUI();
-    MP.alert((err && err.message ? err.message : '上传失败') + '\n这次没有保存任何东西，可以重新拖一次。');
-  } finally {
-    if (beat) clearInterval(beat);
-    busy = false;
-    drop.classList.remove('busy');
-    dropTitle.textContent = DROP_HINT;
+    MP.me().then(async (me) => {
+      if (!me) {
+        location.href = '/login?next=' + encodeURIComponent(location.pathname);
+        return;
+      }
+      await this.loadMine();
+      if (await this.cleanLeftovers()) await this.loadMine();
+    });
   }
 }
 
-// ---------------------------------------------------------------- 启动
-
-document.getElementById('newBtn').addEventListener('click', () => { location.href = '/new'; });
-
-MP.me().then(async (me) => {
-  if (!me) {
-    location.href = '/login?next=' + encodeURIComponent(location.pathname);
-    return;
-  }
-  await loadMine();
-  if (await cleanLeftovers()) await loadMine();
-});
+new SitesPage().init();
 </script>
 </body>
 </html>

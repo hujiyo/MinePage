@@ -7,7 +7,7 @@
 // 根因是 result 是「好的，停在这儿了…」这类补出来的文案，和检查点里
 // 模型真说过的话对不上，内容匹配必然失败。
 import { readFileSync } from 'node:fs';
-import { publicTask } from '../lib/agent/task.js';
+import { taskStore } from '../lib/agent/task.js';
 
 let pass = 0; let fail = 0;
 const ok = (n, c, d = '') => {
@@ -39,7 +39,7 @@ const ROW = {
   updated_at: '2026-11-21T16:05:14.000Z',
 };
 
-const t = publicTask(ROW, []);
+const t = taskStore.publicTask(ROW, []);
 ok('userText 有值', t.userText === '做一个游戏网页', String(t.userText));
 ok('attachIds 解析成数组', Array.isArray(t.attachIds) && t.attachIds.length === 2, JSON.stringify(t.attachIds));
 ok('attachIds 是数字', t.attachIds[0] === 11 && t.attachIds[1] === 12);
@@ -48,13 +48,13 @@ ok('createdAt 有值', Boolean(t.createdAt));
 
 // 老任务：user_text 是 NULL，attach_ids 是 ''（合法状态，不需要迁移）
 const LEGACY = { ...ROW, user_text: null, attach_ids: '' };
-const lt = publicTask(LEGACY, []);
+const lt = taskStore.publicTask(LEGACY, []);
 ok('老任务 userText 为 null（前端据此跳过用户气泡）', lt.userText === null);
 ok('老任务 attachIds 为空数组', Array.isArray(lt.attachIds) && lt.attachIds.length === 0);
 
 // 只发图不打字：user_text 是空串，但 attach_ids 有值
 const IMGONLY = { ...ROW, user_text: '', attach_ids: '7' };
-const it = publicTask(IMGONLY, []);
+const it = taskStore.publicTask(IMGONLY, []);
 ok('只发图时 userText 是空串（不是 null）', it.userText === '');
 ok('只发图时 attachIds 仍有值', it.attachIds[0] === 7);
 
@@ -88,7 +88,7 @@ ok('被停止的回复有标记', /status === 'cancelled'[\s\S]{0,120}stopped/.t
    ================================================================ */
 console.log('\n[3] 回归：中断轮（result 是补出来的收尾文案）');
 
-const CANCELLED = publicTask({
+const CANCELLED = taskStore.publicTask({
   ...ROW,
   events: '[]',
   result: '好的，停在这儿了（已完成 1 步，改了 1 处）。',
@@ -127,7 +127,7 @@ const rows = [
   { ...ROW, id: 't2', user_text: '背景改亮', result: '好的，停在这儿了', created_at: '2026-11-21T10:05:00.000Z', status: 'cancelled' },
   { ...ROW, id: 't3', user_text: '加个搜索框', result: '搜索框加好了', created_at: '2026-11-21T10:10:00.000Z' },
 ];
-const tasks = rows.map((r) => publicTask(r, []));
+const tasks = rows.map((r) => taskStore.publicTask(r, []));
 ok('3 条任务各自的 userText 互不串位',
   tasks[0].userText === '做个视频站' && tasks[1].userText === '背景改亮' && tasks[2].userText === '加个搜索框');
 ok('任务按 created_at 天然有序',

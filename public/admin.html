@@ -199,1085 +199,1188 @@
 
 <script src="/_assets/app.js"></script>
 <script>
-MP.topbar({ active: 'create' });
+(() => {
+  /**
+   * 管理后台的通用 UI / 请求辅助：造单元格、徽章、小按钮、提示条、翻页器和搜索框，
+   * 以及带统一错误处理的 fetch 封装。各分区控制器共用一个实例。
+   */
+  class AdminUi {
+    constructor() {
+      this.msg = document.getElementById('msg');
+      this.hideTimer = null;
+    }
 
-const usersBody = document.getElementById('usersBody');
-const usersPager = document.getElementById('usersPager');
-const sitesBody = document.getElementById('sitesBody');
-const sitesPager = document.getElementById('sitesPager');
-const modelRows = document.getElementById('modelRows');
-const modelWarn = document.getElementById('modelWarn');
-const modelForm = document.getElementById('modelForm');
-const mfId = document.getElementById('mfId');
-const mfLabel = document.getElementById('mfLabel');
-const mfBaseURL = document.getElementById('mfBaseURL');
-const mfApi = document.getElementById('mfApi');
-const mfModel = document.getElementById('mfModel');
-const mfKey = document.getElementById('mfKey');
-const mfKeyEye = document.getElementById('mfKeyEye');
-const mfKeyHint = document.getElementById('mfKeyHint');
-const mfContext = document.getElementById('mfContext');
-const mfOutput = document.getElementById('mfOutput');
-const mfTools = document.getElementById('mfTools');
-const mfVision = document.getElementById('mfVision');
-const mfReasoning = document.getElementById('mfReasoning');
-const mfEnabled = document.getElementById('mfEnabled');
-const mfSubmit = document.getElementById('mfSubmit');
-const mfProbe = document.getElementById('mfProbe');
-const probeBox = document.getElementById('probeBox');
-const mfCancel = document.getElementById('mfCancel');
-const mfMsg = document.getElementById('mfMsg');
-const mfEditing = document.getElementById('mfEditing');
-const usersSearchForm = document.getElementById('usersSearchForm');
-const usersSearch = document.getElementById('usersSearch');
-const usersSearchClear = document.getElementById('usersSearchClear');
-const sitesSearchForm = document.getElementById('sitesSearchForm');
-const sitesSearch = document.getElementById('sitesSearch');
-const sitesSearchClear = document.getElementById('sitesSearchClear');
-const usersCount = document.getElementById('usersCount');
-const sitesCount = document.getElementById('sitesCount');
-const summary = document.getElementById('summary');
-const msg = document.getElementById('msg');
+    /** 造一个只放文本的单元格 `<td>`（className 可选）；返回的元素还没挂进表格，由调用方 append。 */
+    td(text, className) {
+      const cell = document.createElement('td');
+      if (className) cell.className = className;
+      cell.textContent = text;
+      return cell;
+    }
 
-let hideTimer = null;
+    /** 造一个状态徽章 `<span class="badge">`；kind 是额外修饰类（'ok' / 'bad' / 'admin'），不传就是朴素徽章。 */
+    badge(text, kind) {
+      const el = document.createElement('span');
+      el.className = 'badge' + (kind ? ' ' + kind : '');
+      el.textContent = text;
+      return el;
+    }
 
-// 两张表的分页 / 搜索状态。服务端每页 10 条，顺序沿用各自原来的排序。
-const PAGE_SIZE = 10;
-let usersPage = 1;
-let usersQuery = '';   // 用户表的搜索词（空 = 不搜）
-let sitesPage = 1;
-let sitesQuery = '';   // 页面表的搜索词（空 = 不搜）
+    /** 造一个小按钮（固定 'tiny' 类 + 传入的额外类），handler 直接挂 click；返回的元素同样还没挂载。 */
+    tinyButton(label, className, handler) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'tiny ' + className;
+      button.textContent = label;
+      button.addEventListener('click', handler);
+      return button;
+    }
 
-// 模型配置的状态
-let MODELS = [];              // 后台拿到的完整列表
-let CAN_ENCRYPT = false;      // 服务器有没有配 MODEL_SECRET
-let API_OPTIONS = [{ id: 'openai-completions', label: 'OpenAI Chat Completions' }];
+    /** 后端给的 ISO 时间串转成本地时间显示；空值显示 '—'。 */
+    fmtTime(iso) {
+      return iso ? new Date(iso).toLocaleString('zh-CN') : '—';
+    }
 
-/** 造一个只放文本的单元格 `<td>`（className 可选）；返回的元素还没挂进表格，由调用方 append。 */
-function td(text, className) {
-  const cell = document.createElement('td');
-  if (className) cell.className = className;
-  cell.textContent = text;
-  return cell;
-}
+    /** 文件大小的粗略显示：小于 1 KB 直接用 B，否则折算成 KB（只留一位小数）。 */
+    fmtSize(n) {
+      return n < 1024 ? n + ' B' : (n / 1024).toFixed(1) + ' KB';
+    }
 
-/** 造一个状态徽章 `<span class="badge">`；kind 是额外修饰类（'ok' / 'bad' / 'admin'），不传就是朴素徽章。 */
-function badge(text, kind) {
-  const el = document.createElement('span');
-  el.className = 'badge' + (kind ? ' ' + kind : '');
-  el.textContent = text;
-  return el;
-}
+    /**
+     * 在页面底部的结果条里显示一条提示。
+     * 副作用：3 秒后自动隐藏；连续调用会重置计时器，所以前一条提示会被后一条顶掉。
+     */
+    showMsg(ok, text) {
+      this.msg.hidden = false;
+      this.msg.className = 'result ' + (ok ? 'ok' : 'err');
+      this.msg.textContent = text;
 
-/** 造一个小按钮（固定 'tiny' 类 + 传入的额外类），handler 直接挂 click；返回的元素同样还没挂载。 */
-function tinyButton(label, className, handler) {
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.className = 'tiny ' + className;
-  button.textContent = label;
-  button.addEventListener('click', handler);
-  return button;
-}
+      clearTimeout(this.hideTimer);
+      this.hideTimer = setTimeout(() => { this.msg.hidden = true; }, 3000);
+    }
 
-/** 后端给的 ISO 时间串转成本地时间显示；空值显示 '—'。 */
-const fmtTime = (iso) => (iso ? new Date(iso).toLocaleString('zh-CN') : '—');
-/** 文件大小的粗略显示：小于 1 KB 直接用 B，否则折算成 KB（只留一位小数）。 */
-const fmtSize = (n) => (n < 1024 ? n + ' B' : (n / 1024).toFixed(1) + ' KB');
+    /**
+     * 带统一错误处理的请求封装：HTTP 状态码非 2xx，或响应体里 ok !== true，都会抛错。
+     * 返回的是整个响应体，管理接口的关键字段在 total / users / sites 上。
+     * 注意：响应不是合法 JSON 时（例如网关直接回 HTML 错误页），异常来自 res.json() 本身，
+     * 消息不是后端的 message，只会是一句 JSON 解析错误。
+     */
+    async api(url, options) {
+      const res = await fetch(url, options);
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.message || '请求失败');
+      return data;
+    }
 
-/**
- * 在页面底部的结果条里显示一条提示。
- * 副作用：3 秒后自动隐藏；连续调用会重置计时器，所以前一条提示会被后一条顶掉。
- */
-function showMsg(ok, text) {
-  msg.hidden = false;
-  msg.className = 'result ' + (ok ? 'ok' : 'err');
-  msg.textContent = text;
+    /** 表格右上角那行统计文案：搜过就显示「找到 N 个 / 共 M 个」。 */
+    paintCount(el, total, query, unit) {
+      if (!el) return;
+      el.textContent = query ? '找到 ' + total + ' 个' + unit : '共 ' + total + ' 个' + unit;
+    }
 
-  clearTimeout(hideTimer);
-  hideTimer = setTimeout(() => { msg.hidden = true; }, 3000);
-}
+    /** 「清空」按钮只在有搜索词时出现。 */
+    paintSearchClear(btn, query) {
+      if (btn) btn.hidden = !query;
+    }
 
-/**
- * 带统一错误处理的请求封装：HTTP 状态码非 2xx，或响应体里 ok !== true，都会抛错。
- * 返回的是整个响应体，管理接口的关键字段在 total / users / sites 上。
- * 注意：响应不是合法 JSON 时（例如网关直接回 HTML 错误页），异常来自 res.json() 本身，
- * 消息不是后端的 message，只会是一句 JSON 解析错误。
- */
-async function api(url, options) {
-  const res = await fetch(url, options);
-  const data = await res.json();
-  if (!res.ok || !data.ok) throw new Error(data.message || '请求失败');
-  return data;
-}
+    /**
+     * 画一个翻页器（两张表共用同一套逻辑，只是挂到不同容器、点回来调不同回调）。
+     *
+     * 只有一页时整个藏起来（不显示一堆没用的按钮）。
+     * 页码窗口最多 7 格，超出用省略号——158 个用户按 10 条一页有 16 页，
+     * 直接铺出来会把面板撑得很长。
+     *
+     * @param {HTMLElement} box      挂载容器（.pager）
+     * @param {object} state         { total, page, pages, size, unit }
+     *   unit 是量词，用户表「个」、页面表「个」，将来要改也好改
+     * @param {(to:number)=>void} onGo  点页码时的回调
+     */
+    paintPager(box, state, onGo) {
+      box.textContent = '';
+      if (state.pages <= 1) {
+        box.hidden = true;
+        return;
+      }
+      box.hidden = false;
 
-/**
- * 用 GET /api/admin/users 返回的用户数组重建用户表（先清空 tbody，空数组时显示一行提示）。
- * 账号列优先显示 username，没有才退回 email；操作按钮按当前状态在「封禁 / 解封」之间切换。
- * emptyText 由调用方给：没搜过是「还没有用户」，搜过是「没有匹配的用户」。
- */
-function renderUsers(users, emptyText) {
-  usersBody.textContent = '';
+      const { page, pages } = state;
 
-  if (users.length === 0) {
-    const row = document.createElement('tr');
-    const cell = td(emptyText || '还没有用户');
-    cell.colSpan = 6;
-    cell.className = 'empty';
-    row.appendChild(cell);
-    usersBody.appendChild(row);
-    return;
-  }
+      this.pagerSlot(box, onGo, '上一页', page - 1, { disabled: page <= 1 });
 
-  users.forEach((user) => {
-    const row = document.createElement('tr');
-    row.appendChild(td(String(user.id)));
-    row.appendChild(td(user.username || user.email, 'wrap'));
+      if (pages <= 7) {
+        for (let i = 1; i <= pages; i += 1) {
+          this.pagerSlot(box, onGo, String(i), i, { active: i === page });
+        }
+      } else {
+        const start = Math.max(2, page - 2);
+        const end = Math.min(pages - 1, page + 2);
+        this.pagerSlot(box, onGo, '1', 1, { active: page === 1 });
+        if (start > 2) this.pagerDots(box);
+        for (let i = start; i <= end; i += 1) {
+          this.pagerSlot(box, onGo, String(i), i, { active: i === page });
+        }
+        if (end < pages - 1) this.pagerDots(box);
+        this.pagerSlot(box, onGo, String(pages), pages, { active: page === pages });
+      }
 
-    const roleCell = document.createElement('td');
-    roleCell.appendChild(badge(user.isAdmin ? '管理员' : '普通用户', user.isAdmin ? 'admin' : ''));
-    row.appendChild(roleCell);
+      this.pagerSlot(box, onGo, '下一页', page + 1, { disabled: page >= pages });
 
-    const statusCell = document.createElement('td');
-    statusCell.appendChild(
-      badge(user.status === 'active' ? '正常' : '已封禁', user.status === 'active' ? 'ok' : 'bad'),
-    );
-    row.appendChild(statusCell);
+      // 当前范围提示：一眼知道「第 11–20 个 / 共 158 个」
+      const info = document.createElement('span');
+      info.className = 'pagerInfo';
+      const from = (page - 1) * state.size + 1;
+      const to = Math.min(state.total, page * state.size);
+      info.textContent = '第 ' + from + '–' + to + ' 个，共 ' + state.total + ' 个';
+      box.appendChild(info);
+    }
 
-    row.appendChild(td(fmtTime(user.createdAt)));
+    /** 翻页器里的一格：可点的按钮或禁用 / 当前页的 span。 */
+    pagerSlot(box, onGo, label, to, opt) {
+      const o = opt || {};
+      const el = document.createElement(o.disabled || o.active ? 'span' : 'button');
+      if (el.tagName === 'BUTTON') el.type = 'button';
+      el.className = 'pg' + (o.active ? ' active' : '') + (o.disabled ? ' disabled' : '');
+      el.textContent = label;
+      if (!o.disabled && !o.active && to != null) {
+        el.addEventListener('click', () => {
+          onGo(to);
+          box.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        });
+      }
+      box.appendChild(el);
+    }
 
-    const actions = document.createElement('td');
-    actions.className = 'actions';
-    actions.appendChild(
-      tinyButton(
-        user.status === 'active' ? '封禁' : '解封',
-        user.status === 'active' ? 'danger' : 'ghost',
-        () => setUserStatus(user.id, user.status === 'active' ? 'banned' : 'active'),
-      ),
-    );
-    row.appendChild(actions);
+    /** 翻页器里表示省略的「…」。 */
+    pagerDots(box) {
+      const s = document.createElement('span');
+      s.className = 'pg dots';
+      s.textContent = '…';
+      box.appendChild(s);
+    }
 
-    usersBody.appendChild(row);
-  });
-}
-
-/** 表格右上角那行统计文案：搜过就显示「找到 N 个 / 共 M 个」。 */
-function paintCount(el, total, query, unit) {
-  if (!el) return;
-  el.textContent = query ? '找到 ' + total + ' 个' + unit : '共 ' + total + ' 个' + unit;
-}
-
-/** 「清空」按钮只在有搜索词时出现。 */
-function paintSearchClear(btn, query) {
-  if (btn) btn.hidden = !query;
-}
-
-/**
- * 画一个翻页器（两张表共用同一套逻辑，只是挂到不同容器、点回来调不同函数）。
- *
- * 只有一页时整个藏起来（不显示一堆没用的按钮）。
- * 页码窗口最多 7 格，超出用省略号——158 个用户按 10 条一页有 16 页，
- * 直接铺出来会把面板撑得很长。
- *
- * @param {HTMLElement} box      挂载容器（.pager）
- * @param {object} state         { total, page, pages, size, unit }
- *   unit 是量词，用户表「个」、页面表「个」，将来要改也好改
- * @param {(to:number)=>void} onGo  点页码时的回调
- */
-function paintPager(box, state, onGo) {
-  box.textContent = '';
-  if (state.pages <= 1) {
-    box.hidden = true;
-    return;
-  }
-  box.hidden = false;
-
-  const slot = (label, to, opt) => {
-    const o = opt || {};
-    const el = document.createElement(o.disabled || o.active ? 'span' : 'button');
-    if (el.tagName === 'BUTTON') el.type = 'button';
-    el.className = 'pg' + (o.active ? ' active' : '') + (o.disabled ? ' disabled' : '');
-    el.textContent = label;
-    if (!o.disabled && !o.active && to != null) {
-      el.addEventListener('click', () => {
-        onGo(to);
-        box.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    /**
+     * 给一张表挂上搜索框：提交 / 清空时把页码重置回第 1 页再重新取数。
+     * 搜索后必须回第 1 页——否则第 12 页搜出 3 条结果会看到空白。
+     */
+    bindSearch(form, input, clearBtn, onSearch) {
+      form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        onSearch(input.value.trim());
+      });
+      clearBtn.addEventListener('click', () => {
+        input.value = '';
+        onSearch('');
+      });
+      // 边打边搜没必要（每敲一个字都打一次数据库），输入框清空时顺手回全量
+      input.addEventListener('input', () => {
+        if (input.value === '') onSearch('');
       });
     }
-    box.appendChild(el);
-  };
-  const dots = () => {
-    const s = document.createElement('span');
-    s.className = 'pg dots';
-    s.textContent = '…';
-    box.appendChild(s);
-  };
-
-  const { page, pages } = state;
-
-  slot('上一页', page - 1, { disabled: page <= 1 });
-
-  if (pages <= 7) {
-    for (let i = 1; i <= pages; i += 1) slot(String(i), i, { active: i === page });
-  } else {
-    const start = Math.max(2, page - 2);
-    const end = Math.min(pages - 1, page + 2);
-    slot('1', 1, { active: page === 1 });
-    if (start > 2) dots();
-    for (let i = start; i <= end; i += 1) slot(String(i), i, { active: i === page });
-    if (end < pages - 1) dots();
-    slot(String(pages), pages, { active: page === pages });
   }
 
-  slot('下一页', page + 1, { disabled: page >= pages });
-
-  // 当前范围提示：一眼知道「第 11–20 个 / 共 158 个」
-  const info = document.createElement('span');
-  info.className = 'pagerInfo';
-  const from = (page - 1) * state.size + 1;
-  const to = Math.min(state.total, page * state.size);
-  info.textContent = '第 ' + from + '–' + to + ' 个，共 ' + state.total + ' 个';
-  box.appendChild(info);
-}
-
-/** 只刷新用户表（封禁 / 解封 / 翻页 / 搜索都走它，不动轮播位和页面表）。 */
-async function reloadUsers() {
-  try {
-    const query = new URLSearchParams({ page: String(usersPage), size: String(PAGE_SIZE) });
-    if (usersQuery) query.set('q', usersQuery);
-    const data = await api('/api/admin/users?' + query.toString());
-
-    // 服务端会把越界页码钳回来，本地跟着它走
-    usersPage = data.page;
-    renderUsers(data.users, usersQuery ? '没有匹配的用户' : '');
-    paintPager(usersPager, { total: data.total, page: data.page, pages: data.pages, size: data.size },
-      (to) => { usersPage = to; reloadUsers(); });
-    paintCount(usersCount, data.total, usersQuery, '用户');
-    paintSearchClear(usersSearchClear, usersQuery);
-    return data;
-  } catch (err) {
-    showMsg(false, err.message);
-    return null;
-  }
-}
-
-/**
- * 用 GET /api/admin/sites 返回的页面数组重建页面表（空数组时显示一行提示）。
- * 归属列取 owner_username / owner_email，都没有时显示「（无归属）」；每行带「下线 / 恢复」和「删除」。
- * 删除按钮把整个 site 对象交给 removeSite —— 那边要用 site.name 拼确认文案，所以不能只传 id。
- * emptyText 由调用方给：没搜过是「还没有页面」，搜过是「没有匹配的页面」。
- */
-function renderSites(sites, emptyText) {
-  sitesBody.textContent = '';
-
-  if (sites.length === 0) {
-    const row = document.createElement('tr');
-    const cell = td(emptyText || '还没有页面');
-    cell.colSpan = 6;
-    cell.className = 'empty';
-    row.appendChild(cell);
-    sitesBody.appendChild(row);
-    return;
-  }
-
-  sites.forEach((site) => {
-    const row = document.createElement('tr');
-    row.appendChild(td(String(site.id)));
-
-    const nameCell = document.createElement('td');
-    const link = document.createElement('a');
-    link.href = '/qwq/' + encodeURIComponent(site.owner_username) + '/' + encodeURIComponent(site.name);
-    link.target = '_blank';
-    link.rel = 'noopener';
-    link.textContent = '/' + site.owner_username + '/' + site.name;
-    nameCell.appendChild(link);
-    row.appendChild(nameCell);
-
-    row.appendChild(td(site.owner_username || site.owner_email || '（无归属）', 'wrap'));
-    row.appendChild(td(fmtSize(site.size)));
-
-    const statusCell = document.createElement('td');
-    statusCell.appendChild(
-      badge(site.status === 'active' ? '正常' : '已下线', site.status === 'active' ? 'ok' : 'bad'),
-    );
-    row.appendChild(statusCell);
-
-    const actions = document.createElement('td');
-    actions.className = 'actions';
-    actions.appendChild(
-      tinyButton(
-        site.status === 'active' ? '下线' : '恢复',
-        'ghost',
-        () => setSiteStatus(site.id, site.status === 'active' ? 'offline' : 'active'),
-      ),
-    );
-    actions.appendChild(document.createTextNode(' '));
-    actions.appendChild(tinyButton('删除', 'danger', () => removeSite(site)));
-    row.appendChild(actions);
-
-    sitesBody.appendChild(row);
-  });
-}
-
-/** 只刷新页面表（下线 / 恢复 / 删除 / 翻页 / 搜索都走它）。 */
-async function reloadSites() {
-  try {
-    const query = new URLSearchParams({ page: String(sitesPage), size: String(PAGE_SIZE) });
-    if (sitesQuery) query.set('q', sitesQuery);
-    const data = await api('/api/admin/sites?' + query.toString());
-
-    sitesPage = data.page;
-    renderSites(data.sites, sitesQuery ? '没有匹配的页面' : '');
-    paintPager(sitesPager, { total: data.total, page: data.page, pages: data.pages, size: data.size },
-      (to) => { sitesPage = to; reloadSites(); });
-    paintCount(sitesCount, data.total, sitesQuery, '页面');
-    paintSearchClear(sitesSearchClear, sitesQuery);
-    return data;
-  } catch (err) {
-    showMsg(false, err.message);
-    return null;
-  }
-}
-
-/**
- * 封禁 / 解封一个用户：POST /api/admin/users/:id/status。
- * 服务端只认 'active' 和 'banned'，其它值一律当 'active'；也会拒绝管理员封自己。
- * 成功后只重拉用户表（不整页重拉）：这样翻到第 8 页封一个人，仍停在第 8 页。
- */
-async function setUserStatus(id, status) {
-  try {
-    await api('/api/admin/users/' + id + '/status', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status: status }),
-    });
-    showMsg(true, '已更新');
-    await reloadUsers();
-  } catch (err) {
-    showMsg(false, err.message);
-  }
-}
-
-/**
- * 下线 / 恢复一个页面：POST /api/admin/sites/:id/status。
- * 服务端只认 'active' 和 'offline'，其它值一律当 'active'。
- * 「下线」只是状态标记，页面和文件都还在，随时可以恢复。
- * 成功后只重拉页面表，理由同 setUserStatus。
- */
-async function setSiteStatus(id, status) {
-  try {
-    await api('/api/admin/sites/' + id + '/status', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status: status }),
-    });
-    showMsg(true, '已更新');
-    await reloadSites();
-  } catch (err) {
-    showMsg(false, err.message);
-  }
-}
-
-/**
- * 删除一个页面：DELETE /api/admin/sites/:id，删之前先弹 confirm。
- * 只是前端确认，后端不做二次询问，删掉的页面和文件都找不回来。
- */
-async function removeSite(site) {
-  if (!confirm('确定删除 /' + site.owner_username + '/' + site.name + ' 吗？删了就找不回来了。')) return;
-
-  try {
-    await api('/api/admin/sites/' + site.id, { method: 'DELETE' });
-    showMsg(true, '已删除 /' + site.owner_username + '/' + site.name);
-    await loadAll();
-  } catch (err) {
-    showMsg(false, err.message);
-  }
-}
-
-// ---------------------------------------------------------------- 模型配置
-
-/**
- * 拉模型列表并重画。改完任何一个开关都调它。
- * 返回值给 loadAll 用来算统计。
- */
-async function reloadModels() {
-  try {
-    const data = await api('/api/admin/models');
-    MODELS = data.models || [];
-    CAN_ENCRYPT = Boolean(data.canEncrypt);
-    API_OPTIONS = data.apis && data.apis.length ? data.apis : API_OPTIONS;
-    renderApiOptions();
-    renderModels();
-    return data;
-  } catch (err) {
-    showMsg(false, err.message);
-    return null;
-  }
-}
-
-/** 协议下拉框只有一项也照常渲染，将来加协议不用改这里。 */
-function renderApiOptions() {
-  const cur = mfApi.value;
-  mfApi.textContent = '';
-  API_OPTIONS.forEach((a) => {
-    const opt = document.createElement('option');
-    opt.value = a.id;
-    opt.textContent = a.label;
-    mfApi.appendChild(opt);
-  });
-  if (cur && API_OPTIONS.some((a) => a.id === cur)) mfApi.value = cur;
-}
-
-/** 一个能力小标签。 */
-function modelTag(text, kind) {
-  const el = document.createElement('span');
-  el.className = 'modelTag' + (kind ? ' ' + kind : '');
-  el.textContent = text;
-  return el;
-}
-
-/** 画模型列表：一行一个，左边名字 + 元信息，右边一排操作。 */
-function renderModels() {
-  modelRows.textContent = '';
-
-  // 没配 MODEL_SECRET 时给一条醒目提示：不然后台点保存会莫名其妙失败
-  if (!CAN_ENCRYPT) {
-    modelWarn.hidden = false;
-    modelWarn.textContent = '服务器没有配置 MODEL_SECRET，无法加密保存 API Key。'
-      + '现在只能使用环境变量 LLM_API_KEY 兜底；要让后台能存 key，'
-      + '请在服务器环境变量里加一行 MODEL_SECRET=<一串随机字符> 再重启服务。';
-  } else {
-    modelWarn.hidden = true;
-  }
-
-  if (!MODELS.length) {
-    const empty = document.createElement('div');
-    empty.className = 'empty';
-    empty.textContent = '还没有配置任何模型。在下面添加一个，用户才能在工作区里选到它。';
-    modelRows.appendChild(empty);
-    return;
-  }
-
-  MODELS.forEach((m) => {
-    const row = document.createElement('div');
-    row.className = 'modelRow' + (m.enabled ? '' : ' off');
-
-    const main = document.createElement('div');
-    main.className = 'modelRowMain';
-
-    const nameLine = document.createElement('div');
-    nameLine.className = 'modelRowName';
-    const strong = document.createElement('span');
-    strong.textContent = m.label || m.id;
-    nameLine.appendChild(strong);
-    const code = document.createElement('code');
-    code.textContent = m.id;
-    nameLine.appendChild(code);
-    if (m.isDefault) nameLine.appendChild(modelTag('默认', 'ok'));
-    if (m.isCompact) nameLine.appendChild(modelTag('压缩'));
-    if (!m.enabled) nameLine.appendChild(modelTag('已停用'));
-    main.appendChild(nameLine);
-
-    const meta = document.createElement('div');
-    meta.className = 'modelRowMeta';
-    if (m.provider) meta.appendChild(document.createTextNode(m.provider));
-    meta.appendChild(modelTag(m.supportsTools ? '支持工具' : '不支持工具', m.supportsTools ? '' : 'warn'));
-    if (m.supportsVision) meta.appendChild(modelTag('看图'));
-    if (m.reasoning) meta.appendChild(modelTag('思考型'));
-    // key 状态：三种情况分开说，管理员一眼知道该不该去补
-    if (m.keyBroken) meta.appendChild(modelTag('密钥解不开（换过 MODEL_SECRET？）', 'warn'));
-    else if (!m.hasKey) meta.appendChild(modelTag('缺 API Key', 'warn'));
-    else meta.appendChild(modelTag('Key ' + m.keyMask));
-    if (m.threadCount > 0) meta.appendChild(modelTag(m.threadCount + ' 个会话在用'));
-    main.appendChild(meta);
-
-    row.appendChild(main);
-
-    const ops = document.createElement('div');
-    ops.className = 'modelOps';
-
-    ops.appendChild(tinyButton('编辑', 'ghost', () => startEdit(m)));
-    ops.appendChild(tinyButton(m.enabled ? '停用' : '启用', 'ghost', () => toggleModel(m)));
-    if (!m.isDefault) ops.appendChild(tinyButton('设为默认', 'ghost', () => setDefault(m)));
-    if (!m.isCompact) ops.appendChild(tinyButton('设为压缩', 'ghost', () => setCompact(m)));
-    ops.appendChild(tinyButton('删除', 'danger', () => removeModel(m)));
-
-    row.appendChild(ops);
-    modelRows.appendChild(row);
-  });
-}
-
-/** 停用 / 启用。 */
-async function toggleModel(m) {
-  try {
-    await api('/api/admin/models/' + encodeURIComponent(m.id) + '/enabled', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ enabled: !m.enabled }),
-    });
-    showMsg(true, m.enabled ? '已停用「' + m.label + '」' : '已启用「' + m.label + '」');
-    await reloadModels();
-  } catch (err) {
-    showMsg(false, err.message);
-  }
-}
-
-/** 设为默认模型（全局唯一，服务端会把别的清掉）。 */
-async function setDefault(m) {
-  try {
-    await api('/api/admin/models/' + encodeURIComponent(m.id) + '/default', { method: 'PUT' });
-    showMsg(true, '默认模型已改为「' + m.label + '」');
-    await reloadModels();
-  } catch (err) {
-    showMsg(false, err.message);
-  }
-}
-
-/** 设为压缩专用模型。 */
-async function setCompact(m) {
-  try {
-    await api('/api/admin/models/' + encodeURIComponent(m.id) + '/compact', { method: 'PUT' });
-    showMsg(true, '压缩将使用「' + m.label + '」');
-    await reloadModels();
-  } catch (err) {
-    showMsg(false, err.message);
-  }
-}
-
-/** 删除。按需求不额外弹确认，直接删。 */
-async function removeModel(m) {
-  try {
-    const data = await api('/api/admin/models/' + encodeURIComponent(m.id), { method: 'DELETE' });
-    let text = '已删除「' + m.label + '」';
-    if (data.usedBy > 0) text += '（有 ' + data.usedBy + ' 个会话在用它，那些会话下次发消息会提示换模型）';
-    if (data.newDefault) text += '，默认模型已自动切换到 ' + data.newDefault;
-    showMsg(true, text);
-    if (mfEditing.value === m.id) resetForm();
-    await reloadModels();
-  } catch (err) {
-    showMsg(false, err.message);
-  }
-}
-
-/** 把一条模型填进表单，进入编辑态。 */
-function startEdit(m) {
-  mfEditing.value = m.id;
-  mfId.value = m.id;
-  mfId.disabled = true;              // id 是会话里记着的键，改名会让历史会话失联
-  mfLabel.value = m.label || '';
-  mfBaseURL.value = m.baseURL || '';
-  mfApi.value = m.api || 'openai-completions';
-  mfModel.value = m.model || '';
-  mfKey.value = '';
-  setKeyVisible(false);              // 编辑态默认密文
-  mfKeyHint.textContent = m.hasKey
-    ? '已配置（' + (m.keyMask || '****') + '）。留空表示不修改。'
-    : '当前没有配置 key，填一个才能用。';
-  mfContext.value = String(m.contextWindow || 128000);
-  mfOutput.value = String(m.maxOutput || 8192);
-  mfTools.checked = Boolean(m.supportsTools);
-  mfVision.checked = Boolean(m.supportsVision);
-  mfReasoning.checked = Boolean(m.reasoning);
-  mfEnabled.checked = Boolean(m.enabled);
-  mfSubmit.textContent = '保存修改';
-  mfCancel.hidden = false;
-  mfMsg.textContent = '';
-  mfId.scrollIntoView({ block: 'center', behavior: 'smooth' });
-  mfLabel.focus();
-}
-
-/** 清空表单，回到「新建」态。 */
-function resetForm() {
-  mfEditing.value = '';
-  modelForm.reset();
-  mfId.disabled = false;
-  mfContext.value = '128000';
-  mfOutput.value = '8192';
-  mfApi.value = API_OPTIONS[0].id;
-  mfKeyHint.textContent = '加密后入库，之后只能看到掩码。留空表示不修改（新建时则是不配）。';
-  mfSubmit.textContent = '保存';
-  mfCancel.hidden = true;
-  mfMsg.textContent = '';
-  setKeyVisible(false);   // 回到密文态，别把上次的明文状态带过来
-  probeBox.hidden = true; // 上次的测试结果不该留着误导
-  probeBox.textContent = '';
-}
-
-modelForm.addEventListener('submit', async (e) => {
-  e.preventDefault();
-  mfMsg.textContent = '';
-
-  const editing = mfEditing.value;
-  // 新建时再洗一遍：万一用户没触发 input 事件（比如自动填充）
-  const id = editing || cleanModelId(mfId.value);
-  const label = mfLabel.value.trim();
-  const baseURL = mfBaseURL.value.trim();
-
-  // 前端先拦一遍。后端也会校验，但让用户等一次网络往返才知道「名字没填」
-  // 体验很差 —— 而且错误信息出现在表单底部，容易看不见。
-  const focusField = (el, message) => {
-    mfMsg.textContent = message;
-    el.focus();
-    el.classList.add('invalid');
-    setTimeout(() => el.classList.remove('invalid'), 1600);
-  };
-
-  if (!id) return focusField(mfId, 'Provider ID 不能为空');
-  if (!MODEL_ID_RE_FE.test(id)) {
-    return focusField(mfId, 'ID 要以小写字母开头，只能用字母、数字和 - . _');
-  }
-  if (!label) return focusField(mfLabel, '显示名称不能为空');
-  if (!baseURL) return focusField(mfBaseURL, 'API 地址不能为空');
-  if (!/^https?:\/\//i.test(baseURL)) {
-    return focusField(mfBaseURL, 'API 地址要以 http:// 或 https:// 开头');
-  }
-
-  const payload = {
-    id,
-    label,
-    baseURL,
-    api: mfApi.value,
-    model: mfModel.value.trim() || id,
-    contextWindow: Number(mfContext.value) || 128000,
-    maxOutput: Number(mfOutput.value) || 8192,
-    supportsTools: mfTools.checked,
-    supportsVision: mfVision.checked,
-    reasoning: mfReasoning.checked,
-    enabled: mfEnabled.checked,
-  };
-  // key 三态：编辑时空着 = 不改；新建时不传 = 不配
-  const typedKey = mfKey.value.trim();
-  if (typedKey) payload.apiKey = typedKey;
-  else if (!editing) payload.apiKey = '';
-
-  // 地址不以 /v1 结尾只警告不拦：少数网关确实不带 /v1，
-  // 但绝大多数 OpenAI 兼容服务都要，写错了会 404 且很难查。
-  if (!/\/v1\/?$/.test(baseURL)) {
-    mfMsg.textContent = '提示：OpenAI 兼容地址通常以 /v1 结尾，确认一下再保存（仍然可以保存）';
-  }
-
-  mfSubmit.disabled = true;
-  mfSubmit.textContent = editing ? '保存中…' : '添加中…';
-  try {
-    const url = '/api/admin/models' + (editing ? '?id=' + encodeURIComponent(editing) : '');
-    await api(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    showMsg(true, editing ? '已保存「' + payload.label + '」' : '已添加「' + payload.label + '」');
-    resetForm();
-    await reloadModels();
-  } catch (err) {
-    mfMsg.textContent = err.message;   // 表单错误就地显示，比顶部提示更靠近操作点
-  } finally {
-    mfSubmit.disabled = false;
-    // 用触发时的 editing 判断：resetForm() 已经把 mfEditing 清空了
-    mfSubmit.textContent = editing ? '保存修改' : '保存';
-  }
-});
-
-mfCancel.addEventListener('click', resetForm);
-
-/* ----------------------------------------------------------------
-   测试连接
-   ----------------------------------------------------------------
-   保存前先试一次，把两类最容易犯、又最难自查的错误当场暴露：
-     1. API 地址填成官网页面 → /models 返回 404
-     2. 模型 ID 打错         → /chat/completions 返回 model_not_found
-
-   不写库，所以填错了也没关系，改完再点一次就行。
-   ---------------------------------------------------------------- */
-
-function renderProbe(data) {
-  probeBox.hidden = false;
-  probeBox.textContent = '';
-  probeBox.className = 'probeBox ' + (data.ok ? 'ok' : 'bad');
-
-  const line = (step) => {
-    const row = document.createElement('div');
-    row.className = 'probeRow ' + (step.ok ? 'ok' : 'bad');
-    const icon = document.createElement('span');
-    icon.className = 'probeIcon';
-    icon.textContent = step.ok ? '✓' : '✕';
-    const text = document.createElement('span');
-    text.className = 'probeText';
-    text.textContent = (step.name ? step.name + '：' : '') + step.detail;
-    row.appendChild(icon);
-    row.appendChild(text);
-    return row;
-  };
-
-  if (data.step1) probeBox.appendChild(line(data.step1));
-  if (data.step2) probeBox.appendChild(line(data.step2));
-
-  // 地址和密钥都通了，但模型 id 不在网关清单里 —— 单独提醒一句
-  if (data.ok && data.modelInGateway === false) {
-    const warn = document.createElement('div');
-    warn.className = 'probeNote';
-    warn.textContent = `注意：「${mfModel.value.trim() || mfId.value.trim()}」不在网关返回的模型清单里，`
-      + '但调用是成功的。如果之后报 model_not_found，改这个字段。';
-    probeBox.appendChild(warn);
-  }
-
-  // 成功时把网关的模型清单列出来，方便照着填「实际模型 ID」
-  if (data.gatewayModels && data.gatewayModels.length) {
-    const list = document.createElement('div');
-    list.className = 'probeNote';
-    list.textContent = `网关共提供 ${data.gatewayCount} 个模型：`
-      + data.gatewayModels.join('、');
-    probeBox.appendChild(list);
-  }
-}
-
-mfProbe.addEventListener('click', async () => {
-  const baseURL = mfBaseURL.value.trim();
-  const typedKey = mfKey.value.trim();
-
-  // 编辑已有模型时不填 key 也能测 —— 服务端会用库里那个
-  if (!baseURL) {
-    probeBox.hidden = false;
-    probeBox.className = 'probeBox bad';
-    probeBox.textContent = '先填 API 地址';
-    return;
-  }
-
-  mfProbe.disabled = true;
-  const old = mfProbe.textContent;
-  mfProbe.textContent = '测试中…';
-
-  try {
-    // 不用 api()：它在 ok:false 时直接抛错，而这里需要读分步结果来渲染
-    const res = await fetch('/api/admin/models/probe', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        id: mfEditing.value || mfId.value.trim(),
-        baseURL,
-        model: mfModel.value.trim(),
-        apiKey: typedKey,
-      }),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.message || '请求失败');
-    renderProbe(data);
-  } catch (err) {
-    probeBox.hidden = false;
-    probeBox.className = 'probeBox bad';
-    probeBox.textContent = err.message || '测试失败';
-  } finally {
-    mfProbe.disabled = false;
-    mfProbe.textContent = old;
-  }
-});
-
-/* ----------------------------------------------------------------
-   密钥显隐
-   ----------------------------------------------------------------
-   默认密文（password）。点眼睛切成明文看自己填了什么。
-   为什么需要：粘贴的 key 常常多一个空格或少了几个字符，
-   密文状态下根本看不出来，只能反复重填。
-   ---------------------------------------------------------------- */
-
-function setKeyVisible(show) {
-  mfKey.type = show ? 'text' : 'password';
-  mfKeyEye.setAttribute('aria-pressed', show ? 'true' : 'false');
-  mfKeyEye.title = show ? '隐藏' : '显示';
-  // 睁眼 / 闭眼两个图形切换
-  mfKeyEye.querySelectorAll('.eyeOpen').forEach((el) => { el.style.display = show ? 'none' : ''; });
-  mfKeyEye.querySelectorAll('.eyeOff').forEach((el) => { el.style.display = show ? '' : 'none'; });
-  mfKeyEye.classList.toggle('on', show);
-}
-
-mfKeyEye.addEventListener('click', () => {
-  setKeyVisible(mfKey.type === 'password');
-  // 切回密文时不保留焦点处的光标位置，直接选中便于整段替换
-  if (mfKey.type === 'password') mfKey.focus();
-});
-
-/* ----------------------------------------------------------------
-   Provider ID 实时清洗
-   ----------------------------------------------------------------
-   后端只认 [a-z][a-z0-9._-]*，但输入框不管这些。
-   用户在「open design」里敲个空格，要等点保存才被后端拒，
-   还看不懂为什么。这里输入时就转好：
-     空格 → 连字符（「open design」比「opendesign」更符合直觉）
-     大写 → 小写
-     其它非法字符 → 直接删掉
-   ---------------------------------------------------------------- */
-
-const MODEL_ID_RE_FE = /^[a-z][a-z0-9._-]{0,63}$/;
-
-function cleanModelId(raw) {
-  let v = String(raw ?? '')
-    .toLowerCase()
-    .replace(/\s+/g, '-')                 // 空格转连字符
-    .replace(/[^a-z0-9._-]/g, '');        // 其余非法字符删掉
-  // 首字符必须是小写字母：如果开头是数字 / 符号，先补一个 a
-  if (v && !/^[a-z]/.test(v)) v = 'a' + v.replace(/^[^a-z0-9._-]+/, '');
-  return v.slice(0, 64);
-}
-
-mfId.addEventListener('input', () => {
-  const before = mfId.value;
-  const after = cleanModelId(before);
-  if (after !== before) {
-    // 记住光标位置，避免中途输入时跳到末尾
-    const pos = Math.max(0, mfId.selectionStart - (before.length - after.length));
-    mfId.value = after;
-    try { mfId.setSelectionRange(pos, pos); } catch { /* 某些浏览器在 type=number 上不支持 */ }
-  }
-  // 编辑态不改 id，也不做校验
-  if (mfEditing.value) return;
-  if (!after) { mfMsg.textContent = ''; return; }
-  mfMsg.textContent = MODEL_ID_RE_FE.test(after) ? '' : 'ID 要以小写字母开头';
-});
-
-// ---------------------------------------------------------------- 首页轮播位
-
-const bannersBox = document.getElementById('bannersBox');
-const bannerForm = document.getElementById('bannerForm');
-const bannerSite = document.getElementById('bannerSite');
-const bannerTitle = document.getElementById('bannerTitle');
-const bannerSubtitle = document.getElementById('bannerSubtitle');
-const bannerAdd = document.getElementById('bannerAdd');
-const bannerMax = document.getElementById('bannerMax');
-
-let bannerState = { banners: [], sites: [], max: 10 };
-
-/** 下拉里每个站点一行：/用户名/站名。站点很多时浏览器自带的筛选够用。 */
-function renderBannerSiteOptions(sites) {
-  bannerSite.textContent = '';
-  if (!sites.length) {
-    const opt = document.createElement('option');
-    opt.value = '';
-    opt.textContent = '还没有可选的在线页面';
-    bannerSite.appendChild(opt);
-    bannerAdd.disabled = true;
-    return;
-  }
-  bannerAdd.disabled = false;
-  sites.forEach((s) => {
-    const opt = document.createElement('option');
-    opt.value = String(s.id);
-    opt.textContent = s.label + (s.title ? ' · ' + s.title : '');
-    bannerSite.appendChild(opt);
-  });
-}
-
-/** 一行一个轮播位：顺序、指向的页面、标题覆盖、启用开关、上移下移、删除。 */
-function renderBanners() {
-  bannersBox.textContent = '';
-  bannerMax.textContent = bannerState.max;
-
-  if (!bannerState.banners.length) {
-    bannersBox.innerHTML = '<div class="empty" style="padding:16px 0">还没有配置轮播位，首页不会显示轮播。</div>';
-    return;
-  }
-
-  bannerState.banners.forEach((b, i) => {
-    const row = document.createElement('div');
-    row.className = 'bannerRow';
-
-    const order = document.createElement('span');
-    order.className = 'bOrder';
-    order.textContent = String(i + 1);
-    row.appendChild(order);
-
-    const main = document.createElement('div');
-    main.className = 'bMain';
-    const link = document.createElement('a');
-    link.href = b.site.url;
-    link.target = '_blank';
-    link.rel = 'noopener';
-    link.textContent = '/' + b.site.owner + '/' + b.site.name;
-    main.appendChild(link);
-
-    const meta = document.createElement('div');
-    meta.className = 'muted';
-    meta.style.fontSize = '12px';
-    meta.textContent = (b.title || b.site.title || b.site.name)
-      + (b.subtitle || b.site.description ? ' · ' + (b.subtitle || b.site.description) : '')
-      + (b.site.status === 'active' ? '' : ' · 站点已下线，首页不显示');
-    main.appendChild(meta);
-    row.appendChild(main);
-
-    const enabledWrap = document.createElement('label');
-    enabledWrap.className = 'bToggle';
-    const toggle = document.createElement('input');
-    toggle.type = 'checkbox';
-    toggle.checked = b.enabled;
-    toggle.addEventListener('change', () => saveBanner(b, { enabled: toggle.checked }));
-    enabledWrap.appendChild(toggle);
-    enabledWrap.appendChild(document.createTextNode(' 启用'));
-    row.appendChild(enabledWrap);
-
-    const actions = document.createElement('div');
-    actions.className = 'row';
-    actions.style.cssText = 'gap:6px;flex:none';
-
-    const up = tinyButton('↑', 'ghost', () => moveBanner(i, -1));
-    up.disabled = i === 0;
-    const down = tinyButton('↓', 'ghost', () => moveBanner(i, 1));
-    down.disabled = i === bannerState.banners.length - 1;
-    actions.appendChild(up);
-    actions.appendChild(down);
-    actions.appendChild(tinyButton('删除', 'danger', () => removeBanner(b)));
-    row.appendChild(actions);
-
-    bannersBox.appendChild(row);
-  });
-}
-
-async function loadBanners() {
-  const data = await api('/api/admin/banners');
-  bannerState = data;
-  renderBannerSiteOptions(data.sites);
-  renderBanners();
-}
-
-/** 改一条：整条 PUT，字段原样回传（服务端只覆盖传了的字段）。 */
-async function saveBanner(banner, patch) {
-  try {
-    await api('/api/admin/banners/' + banner.id, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        siteId: banner.siteId,
-        title: banner.title,
-        subtitle: banner.subtitle,
-        sortOrder: banner.sortOrder,
-        enabled: banner.enabled,
-        ...patch,
-      }),
-    });
-    showMsg(true, '已保存');
-    await loadBanners();
-  } catch (err) {
-    showMsg(false, err.message);
-  }
-}
-
-/** 上移 / 下移：交换 sortOrder 后逐条保存。 */
-async function moveBanner(index, delta) {
-  const target = index + delta;
-  if (target < 0 || target >= bannerState.banners.length) return;
-
-  const list = bannerState.banners.slice();
-  [list[index], list[target]] = [list[target], list[index]];
-
-  try {
-    await Promise.all(list.map((b, i) => api('/api/admin/banners/' + b.id, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        siteId: b.siteId, title: b.title, subtitle: b.subtitle, sortOrder: i, enabled: b.enabled,
-      }),
-    })));
-    await loadBanners();
-  } catch (err) {
-    showMsg(false, err.message);
-  }
-}
-
-async function removeBanner(banner) {
-  if (!confirm('确定删除这一位 /' + banner.site.owner + '/' + banner.site.name + ' 的轮播吗？')) return;
-  try {
-    await api('/api/admin/banners/' + banner.id, { method: 'DELETE' });
-    showMsg(true, '已删除这一位');
-    await loadBanners();
-  } catch (err) {
-    showMsg(false, err.message);
-  }
-}
-
-bannerForm.addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const siteId = Number(bannerSite.value);
-  if (!siteId) { showMsg(false, '先选一个页面'); return; }
-
-  bannerAdd.disabled = true;
-  try {
-    await api('/api/admin/banners', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        siteId,
-        title: bannerTitle.value,
-        subtitle: bannerSubtitle.value,
-        sortOrder: bannerState.banners.length,
-        enabled: true,
-      }),
-    });
-    bannerTitle.value = '';
-    bannerSubtitle.value = '';
-    showMsg(true, '已添加轮播位');
-    await loadBanners();
-  } catch (err) {
-    showMsg(false, err.message);
-  } finally {
-    bannerAdd.disabled = false;
-  }
-});
-
-// ---------------------------------------------------------------- 用户 / 站点
-
-/**
- * 首次加载 / 手工刷新：先拉 /api/me 校验登录态，再让两张表各刷一次，
- * 然后拉轮播位和模型列表。
- * 页面初始渲染走这里；之后的翻页、搜索、封禁、下线、改模型都只调各自的 reload。
- * 陷阱：/api/me 对匿名请求也返回 200 + user:null，真正拦住非管理员的是
- * 各管理接口的 401 / 403（让 api() 抛错），结果只剩一条错误提示、表格保持空白。
- */
-async function loadAll() {
-  try {
-    await api('/api/me');
-
-    const users = await reloadUsers();
-    const sites = await reloadSites();
-    if (users && sites) {
-      summary.textContent = users.total + ' 个用户 · ' + sites.total + ' 个页面';
+  /** 用户分区：只刷新用户表（封禁 / 解封 / 翻页 / 搜索都走它，不动轮播位和页面表）。 */
+  class AdminUsersPanel {
+    constructor(ui, page) {
+      this.ui = ui;
+      this.page = page;
+      this.usersBody = document.getElementById('usersBody');
+      this.usersPager = document.getElementById('usersPager');
+      this.usersSearchForm = document.getElementById('usersSearchForm');
+      this.usersSearch = document.getElementById('usersSearch');
+      this.usersSearchClear = document.getElementById('usersSearchClear');
+      this.usersCount = document.getElementById('usersCount');
+
+      this.usersPage = 1;
+      this.usersQuery = '';   // 用户表的搜索词（空 = 不搜）
+      this.pageSize = AdminPage.PAGE_SIZE;
     }
 
-    await reloadModels();
-    await loadBanners();
-  } catch (err) {
-    showMsg(false, err.message);
+    init() {
+      this.ui.bindSearch(
+        this.usersSearchForm, this.usersSearch, this.usersSearchClear,
+        (kw) => this.search(kw),
+      );
+    }
+
+    /** 搜索词变了：回到第 1 页再取数。 */
+    search(kw) {
+      this.usersQuery = kw;
+      this.usersPage = 1;
+      this.reloadUsers();
+    }
+
+    /**
+     * 用 GET /api/admin/users 返回的用户数组重建用户表（先清空 tbody，空数组时显示一行提示）。
+     * 账号列优先显示 username，没有才退回 email；操作按钮按当前状态在「封禁 / 解封」之间切换。
+     * emptyText 由调用方给：没搜过是「还没有用户」，搜过是「没有匹配的用户」。
+     */
+    renderUsers(users, emptyText) {
+      this.usersBody.textContent = '';
+
+      if (users.length === 0) {
+        const row = document.createElement('tr');
+        const cell = this.ui.td(emptyText || '还没有用户');
+        cell.colSpan = 6;
+        cell.className = 'empty';
+        row.appendChild(cell);
+        this.usersBody.appendChild(row);
+        return;
+      }
+
+      users.forEach((user) => {
+        const row = document.createElement('tr');
+        row.appendChild(this.ui.td(String(user.id)));
+        row.appendChild(this.ui.td(user.username || user.email, 'wrap'));
+
+        const roleCell = document.createElement('td');
+        roleCell.appendChild(
+          this.ui.badge(user.isAdmin ? '管理员' : '普通用户', user.isAdmin ? 'admin' : ''),
+        );
+        row.appendChild(roleCell);
+
+        const statusCell = document.createElement('td');
+        statusCell.appendChild(
+          this.ui.badge(user.status === 'active' ? '正常' : '已封禁', user.status === 'active' ? 'ok' : 'bad'),
+        );
+        row.appendChild(statusCell);
+
+        row.appendChild(this.ui.td(this.ui.fmtTime(user.createdAt)));
+
+        const actions = document.createElement('td');
+        actions.className = 'actions';
+        actions.appendChild(
+          this.ui.tinyButton(
+            user.status === 'active' ? '封禁' : '解封',
+            user.status === 'active' ? 'danger' : 'ghost',
+            () => this.setUserStatus(user.id, user.status === 'active' ? 'banned' : 'active'),
+          ),
+        );
+        row.appendChild(actions);
+
+        this.usersBody.appendChild(row);
+      });
+    }
+
+    /** 只刷新用户表（封禁 / 解封 / 翻页 / 搜索都走它，不动轮播位和页面表）。 */
+    async reloadUsers() {
+      try {
+        const query = new URLSearchParams({ page: String(this.usersPage), size: String(this.pageSize) });
+        if (this.usersQuery) query.set('q', this.usersQuery);
+        const data = await this.ui.api('/api/admin/users?' + query.toString());
+
+        // 服务端会把越界页码钳回来，本地跟着它走
+        this.usersPage = data.page;
+        this.renderUsers(data.users, this.usersQuery ? '没有匹配的用户' : '');
+        this.ui.paintPager(this.usersPager, { total: data.total, page: data.page, pages: data.pages, size: data.size },
+          (to) => { this.usersPage = to; this.reloadUsers(); });
+        this.ui.paintCount(this.usersCount, data.total, this.usersQuery, '用户');
+        this.ui.paintSearchClear(this.usersSearchClear, this.usersQuery);
+        return data;
+      } catch (err) {
+        this.ui.showMsg(false, err.message);
+        return null;
+      }
+    }
+
+    /**
+     * 封禁 / 解封一个用户：POST /api/admin/users/:id/status。
+     * 服务端只认 'active' 和 'banned'，其它值一律当 'active'；也会拒绝管理员封自己。
+     * 成功后只重拉用户表（不整页重拉）：这样翻到第 8 页封一个人，仍停在第 8 页。
+     */
+    async setUserStatus(id, status) {
+      try {
+        await this.ui.api('/api/admin/users/' + id + '/status', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ status: status }),
+        });
+        this.ui.showMsg(true, '已更新');
+        await this.reloadUsers();
+      } catch (err) {
+        this.ui.showMsg(false, err.message);
+      }
+    }
   }
-}
 
-// ---------------------------------------------------------------- 搜索
+  /** 页面分区：页面表的列表 / 下线恢复 / 删除 / 翻页 / 搜索。 */
+  class AdminSitesPanel {
+    constructor(ui, page) {
+      this.ui = ui;
+      this.page = page;
+      this.sitesBody = document.getElementById('sitesBody');
+      this.sitesPager = document.getElementById('sitesPager');
+      this.sitesSearchForm = document.getElementById('sitesSearchForm');
+      this.sitesSearch = document.getElementById('sitesSearch');
+      this.sitesSearchClear = document.getElementById('sitesSearchClear');
+      this.sitesCount = document.getElementById('sitesCount');
 
-/**
- * 给一张表挂上搜索框：提交 / 清空时把页码重置回第 1 页再重新取数。
- * 搜索后必须回第 1 页——否则第 12 页搜出 3 条结果会看到空白。
- */
-function bindSearch(form, input, clearBtn, onSearch) {
-  form.addEventListener('submit', (e) => {
-    e.preventDefault();
-    onSearch(input.value.trim());
-  });
-  clearBtn.addEventListener('click', () => {
-    input.value = '';
-    onSearch('');
-  });
-  // 边打边搜没必要（每敲一个字都打一次数据库），输入框清空时顺手回全量
-  input.addEventListener('input', () => {
-    if (input.value === '') onSearch('');
-  });
-}
+      this.sitesPage = 1;
+      this.sitesQuery = '';   // 页面表的搜索词（空 = 不搜）
+      this.pageSize = AdminPage.PAGE_SIZE;
+    }
 
-bindSearch(usersSearchForm, usersSearch, usersSearchClear, (kw) => {
-  usersQuery = kw;
-  usersPage = 1;
-  reloadUsers();
-});
-bindSearch(sitesSearchForm, sitesSearch, sitesSearchClear, (kw) => {
-  sitesQuery = kw;
-  sitesPage = 1;
-  reloadSites();
-});
+    init() {
+      this.ui.bindSearch(
+        this.sitesSearchForm, this.sitesSearch, this.sitesSearchClear,
+        (kw) => this.search(kw),
+      );
+    }
 
-loadAll();
+    /** 搜索词变了：回到第 1 页再取数。 */
+    search(kw) {
+      this.sitesQuery = kw;
+      this.sitesPage = 1;
+      this.reloadSites();
+    }
+
+    /**
+     * 用 GET /api/admin/sites 返回的页面数组重建页面表（空数组时显示一行提示）。
+     * 归属列取 owner_username / owner_email，都没有时显示「（无归属）」；每行带「下线 / 恢复」和「删除」。
+     * 删除按钮把整个 site 对象交给 removeSite —— 那边要用 site.name 拼确认文案，所以不能只传 id。
+     * emptyText 由调用方给：没搜过是「还没有页面」，搜过是「没有匹配的页面」。
+     */
+    renderSites(sites, emptyText) {
+      this.sitesBody.textContent = '';
+
+      if (sites.length === 0) {
+        const row = document.createElement('tr');
+        const cell = this.ui.td(emptyText || '还没有页面');
+        cell.colSpan = 6;
+        cell.className = 'empty';
+        row.appendChild(cell);
+        this.sitesBody.appendChild(row);
+        return;
+      }
+
+      sites.forEach((site) => {
+        const row = document.createElement('tr');
+        row.appendChild(this.ui.td(String(site.id)));
+
+        const nameCell = document.createElement('td');
+        const link = document.createElement('a');
+        link.href = '/qwq/' + encodeURIComponent(site.owner_username) + '/' + encodeURIComponent(site.name);
+        link.target = '_blank';
+        link.rel = 'noopener';
+        link.textContent = '/' + site.owner_username + '/' + site.name;
+        nameCell.appendChild(link);
+        row.appendChild(nameCell);
+
+        row.appendChild(this.ui.td(site.owner_username || site.owner_email || '（无归属）', 'wrap'));
+        row.appendChild(this.ui.td(this.ui.fmtSize(site.size)));
+
+        const statusCell = document.createElement('td');
+        statusCell.appendChild(
+          this.ui.badge(site.status === 'active' ? '正常' : '已下线', site.status === 'active' ? 'ok' : 'bad'),
+        );
+        row.appendChild(statusCell);
+
+        const actions = document.createElement('td');
+        actions.className = 'actions';
+        actions.appendChild(
+          this.ui.tinyButton(
+            site.status === 'active' ? '下线' : '恢复',
+            'ghost',
+            () => this.setSiteStatus(site.id, site.status === 'active' ? 'offline' : 'active'),
+          ),
+        );
+        actions.appendChild(document.createTextNode(' '));
+        actions.appendChild(this.ui.tinyButton('删除', 'danger', () => this.removeSite(site)));
+        row.appendChild(actions);
+
+        this.sitesBody.appendChild(row);
+      });
+    }
+
+    /** 只刷新页面表（下线 / 恢复 / 删除 / 翻页 / 搜索都走它）。 */
+    async reloadSites() {
+      try {
+        const query = new URLSearchParams({ page: String(this.sitesPage), size: String(this.pageSize) });
+        if (this.sitesQuery) query.set('q', this.sitesQuery);
+        const data = await this.ui.api('/api/admin/sites?' + query.toString());
+
+        this.sitesPage = data.page;
+        this.renderSites(data.sites, this.sitesQuery ? '没有匹配的页面' : '');
+        this.ui.paintPager(this.sitesPager, { total: data.total, page: data.page, pages: data.pages, size: data.size },
+          (to) => { this.sitesPage = to; this.reloadSites(); });
+        this.ui.paintCount(this.sitesCount, data.total, this.sitesQuery, '页面');
+        this.ui.paintSearchClear(this.sitesSearchClear, this.sitesQuery);
+        return data;
+      } catch (err) {
+        this.ui.showMsg(false, err.message);
+        return null;
+      }
+    }
+
+    /**
+     * 下线 / 恢复一个页面：POST /api/admin/sites/:id/status。
+     * 服务端只认 'active' 和 'offline'，其它值一律当 'active'。
+     * 「下线」只是状态标记，页面和文件都还在，随时可以恢复。
+     * 成功后只重拉页面表，理由同 setUserStatus。
+     */
+    async setSiteStatus(id, status) {
+      try {
+        await this.ui.api('/api/admin/sites/' + id + '/status', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ status: status }),
+        });
+        this.ui.showMsg(true, '已更新');
+        await this.reloadSites();
+      } catch (err) {
+        this.ui.showMsg(false, err.message);
+      }
+    }
+
+    /**
+     * 删除一个页面：DELETE /api/admin/sites/:id，删之前先弹 confirm。
+     * 只是前端确认，后端不做二次询问，删掉的页面和文件都找不回来。
+     */
+    async removeSite(site) {
+      if (!confirm('确定删除 /' + site.owner_username + '/' + site.name + ' 吗？删了就找不回来了。')) return;
+
+      try {
+        await this.ui.api('/api/admin/sites/' + site.id, { method: 'DELETE' });
+        this.ui.showMsg(true, '已删除 /' + site.owner_username + '/' + site.name);
+        await this.page.loadAll();
+      } catch (err) {
+        this.ui.showMsg(false, err.message);
+      }
+    }
+  }
+
+  /** 模型配置分区：列表、表单校验、增删改切换、测试连接、密钥显隐、Provider ID 实时清洗。 */
+  class AdminModelsPanel {
+    static MODEL_ID_RE_FE = /^[a-z][a-z0-9._-]{0,63}$/;
+
+    constructor(ui, page) {
+      this.ui = ui;
+      this.page = page;
+      this.modelRows = document.getElementById('modelRows');
+      this.modelWarn = document.getElementById('modelWarn');
+      this.modelForm = document.getElementById('modelForm');
+      this.mfId = document.getElementById('mfId');
+      this.mfLabel = document.getElementById('mfLabel');
+      this.mfBaseURL = document.getElementById('mfBaseURL');
+      this.mfApi = document.getElementById('mfApi');
+      this.mfModel = document.getElementById('mfModel');
+      this.mfKey = document.getElementById('mfKey');
+      this.mfKeyEye = document.getElementById('mfKeyEye');
+      this.mfKeyHint = document.getElementById('mfKeyHint');
+      this.mfContext = document.getElementById('mfContext');
+      this.mfOutput = document.getElementById('mfOutput');
+      this.mfTools = document.getElementById('mfTools');
+      this.mfVision = document.getElementById('mfVision');
+      this.mfReasoning = document.getElementById('mfReasoning');
+      this.mfEnabled = document.getElementById('mfEnabled');
+      this.mfSubmit = document.getElementById('mfSubmit');
+      this.mfProbe = document.getElementById('mfProbe');
+      this.probeBox = document.getElementById('probeBox');
+      this.mfCancel = document.getElementById('mfCancel');
+      this.mfMsg = document.getElementById('mfMsg');
+      this.mfEditing = document.getElementById('mfEditing');
+
+      // 模型配置的状态
+      this.models = [];              // 后台拿到的完整列表
+      this.canEncrypt = false;       // 服务器有没有配 MODEL_SECRET
+      this.apiOptions = [{ id: 'openai-completions', label: 'OpenAI Chat Completions' }];
+    }
+
+    init() {
+      this.modelForm.addEventListener('submit', (e) => this.submitModelForm(e));
+      this.mfCancel.addEventListener('click', () => this.resetForm());
+      this.mfProbe.addEventListener('click', () => this.probeConnection());
+      this.mfKeyEye.addEventListener('click', () => this.onKeyEyeClick());
+      this.mfId.addEventListener('input', () => this.onModelIdInput());
+    }
+
+    // -------------------------------------------------------------- 列表 / 切换
+
+    /**
+     * 拉模型列表并重画。改完任何一个开关都调它。
+     * 返回值给 loadAll 用来算统计。
+     */
+    async reloadModels() {
+      try {
+        const data = await this.ui.api('/api/admin/models');
+        this.models = data.models || [];
+        this.canEncrypt = Boolean(data.canEncrypt);
+        this.apiOptions = data.apis && data.apis.length ? data.apis : this.apiOptions;
+        this.renderApiOptions();
+        this.renderModels();
+        return data;
+      } catch (err) {
+        this.ui.showMsg(false, err.message);
+        return null;
+      }
+    }
+
+    /** 协议下拉框只有一项也照常渲染，将来加协议不用改这里。 */
+    renderApiOptions() {
+      const cur = this.mfApi.value;
+      this.mfApi.textContent = '';
+      this.apiOptions.forEach((a) => {
+        const opt = document.createElement('option');
+        opt.value = a.id;
+        opt.textContent = a.label;
+        this.mfApi.appendChild(opt);
+      });
+      if (cur && this.apiOptions.some((a) => a.id === cur)) this.mfApi.value = cur;
+    }
+
+    /** 一个能力小标签。 */
+    modelTag(text, kind) {
+      const el = document.createElement('span');
+      el.className = 'modelTag' + (kind ? ' ' + kind : '');
+      el.textContent = text;
+      return el;
+    }
+
+    /** 画模型列表：一行一个，左边名字 + 元信息，右边一排操作。 */
+    renderModels() {
+      this.modelRows.textContent = '';
+
+      // 没配 MODEL_SECRET 时给一条醒目提示：不然后台点保存会莫名其妙失败
+      if (!this.canEncrypt) {
+        this.modelWarn.hidden = false;
+        this.modelWarn.textContent = '服务器没有配置 MODEL_SECRET，无法加密保存 API Key。'
+          + '现在只能使用环境变量 LLM_API_KEY 兜底；要让后台能存 key，'
+          + '请在服务器环境变量里加一行 MODEL_SECRET=<一串随机字符> 再重启服务。';
+      } else {
+        this.modelWarn.hidden = true;
+      }
+
+      if (!this.models.length) {
+        const empty = document.createElement('div');
+        empty.className = 'empty';
+        empty.textContent = '还没有配置任何模型。在下面添加一个，用户才能在工作区里选到它。';
+        this.modelRows.appendChild(empty);
+        return;
+      }
+
+      this.models.forEach((m) => {
+        const row = document.createElement('div');
+        row.className = 'modelRow' + (m.enabled ? '' : ' off');
+
+        const main = document.createElement('div');
+        main.className = 'modelRowMain';
+
+        const nameLine = document.createElement('div');
+        nameLine.className = 'modelRowName';
+        const strong = document.createElement('span');
+        strong.textContent = m.label || m.id;
+        nameLine.appendChild(strong);
+        const code = document.createElement('code');
+        code.textContent = m.id;
+        nameLine.appendChild(code);
+        if (m.isDefault) nameLine.appendChild(this.modelTag('默认', 'ok'));
+        if (m.isCompact) nameLine.appendChild(this.modelTag('压缩'));
+        if (!m.enabled) nameLine.appendChild(this.modelTag('已停用'));
+        main.appendChild(nameLine);
+
+        const meta = document.createElement('div');
+        meta.className = 'modelRowMeta';
+        if (m.provider) meta.appendChild(document.createTextNode(m.provider));
+        meta.appendChild(this.modelTag(m.supportsTools ? '支持工具' : '不支持工具', m.supportsTools ? '' : 'warn'));
+        if (m.supportsVision) meta.appendChild(this.modelTag('看图'));
+        if (m.reasoning) meta.appendChild(this.modelTag('思考型'));
+        // key 状态：三种情况分开说，管理员一眼知道该不该去补
+        if (m.keyBroken) meta.appendChild(this.modelTag('密钥解不开（换过 MODEL_SECRET？）', 'warn'));
+        else if (!m.hasKey) meta.appendChild(this.modelTag('缺 API Key', 'warn'));
+        else meta.appendChild(this.modelTag('Key ' + m.keyMask));
+        if (m.threadCount > 0) meta.appendChild(this.modelTag(m.threadCount + ' 个会话在用'));
+        main.appendChild(meta);
+
+        row.appendChild(main);
+
+        const ops = document.createElement('div');
+        ops.className = 'modelOps';
+
+        ops.appendChild(this.ui.tinyButton('编辑', 'ghost', () => this.startEdit(m)));
+        ops.appendChild(this.ui.tinyButton(m.enabled ? '停用' : '启用', 'ghost', () => this.toggleModel(m)));
+        if (!m.isDefault) ops.appendChild(this.ui.tinyButton('设为默认', 'ghost', () => this.setDefault(m)));
+        if (!m.isCompact) ops.appendChild(this.ui.tinyButton('设为压缩', 'ghost', () => this.setCompact(m)));
+        ops.appendChild(this.ui.tinyButton('删除', 'danger', () => this.removeModel(m)));
+
+        row.appendChild(ops);
+        this.modelRows.appendChild(row);
+      });
+    }
+
+    /** 停用 / 启用。 */
+    async toggleModel(m) {
+      try {
+        await this.ui.api('/api/admin/models/' + encodeURIComponent(m.id) + '/enabled', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled: !m.enabled }),
+        });
+        this.ui.showMsg(true, m.enabled ? '已停用「' + m.label + '」' : '已启用「' + m.label + '」');
+        await this.reloadModels();
+      } catch (err) {
+        this.ui.showMsg(false, err.message);
+      }
+    }
+
+    /** 设为默认模型（全局唯一，服务端会把别的清掉）。 */
+    async setDefault(m) {
+      try {
+        await this.ui.api('/api/admin/models/' + encodeURIComponent(m.id) + '/default', { method: 'PUT' });
+        this.ui.showMsg(true, '默认模型已改为「' + m.label + '」');
+        await this.reloadModels();
+      } catch (err) {
+        this.ui.showMsg(false, err.message);
+      }
+    }
+
+    /** 设为压缩专用模型。 */
+    async setCompact(m) {
+      try {
+        await this.ui.api('/api/admin/models/' + encodeURIComponent(m.id) + '/compact', { method: 'PUT' });
+        this.ui.showMsg(true, '压缩将使用「' + m.label + '」');
+        await this.reloadModels();
+      } catch (err) {
+        this.ui.showMsg(false, err.message);
+      }
+    }
+
+    /** 删除。按需求不额外弹确认，直接删。 */
+    async removeModel(m) {
+      try {
+        const data = await this.ui.api('/api/admin/models/' + encodeURIComponent(m.id), { method: 'DELETE' });
+        let text = '已删除「' + m.label + '」';
+        if (data.usedBy > 0) text += '（有 ' + data.usedBy + ' 个会话在用它，那些会话下次发消息会提示换模型）';
+        if (data.newDefault) text += '，默认模型已自动切换到 ' + data.newDefault;
+        this.ui.showMsg(true, text);
+        if (this.mfEditing.value === m.id) this.resetForm();
+        await this.reloadModels();
+      } catch (err) {
+        this.ui.showMsg(false, err.message);
+      }
+    }
+
+    // -------------------------------------------------------------- 添加 / 编辑表单
+
+    /** 把一条模型填进表单，进入编辑态。 */
+    startEdit(m) {
+      this.mfEditing.value = m.id;
+      this.mfId.value = m.id;
+      this.mfId.disabled = true;              // id 是会话里记着的键，改名会让历史会话失联
+      this.mfLabel.value = m.label || '';
+      this.mfBaseURL.value = m.baseURL || '';
+      this.mfApi.value = m.api || 'openai-completions';
+      this.mfModel.value = m.model || '';
+      this.mfKey.value = '';
+      this.setKeyVisible(false);              // 编辑态默认密文
+      this.mfKeyHint.textContent = m.hasKey
+        ? '已配置（' + (m.keyMask || '****') + '）。留空表示不修改。'
+        : '当前没有配置 key，填一个才能用。';
+      this.mfContext.value = String(m.contextWindow || 128000);
+      this.mfOutput.value = String(m.maxOutput || 8192);
+      this.mfTools.checked = Boolean(m.supportsTools);
+      this.mfVision.checked = Boolean(m.supportsVision);
+      this.mfReasoning.checked = Boolean(m.reasoning);
+      this.mfEnabled.checked = Boolean(m.enabled);
+      this.mfSubmit.textContent = '保存修改';
+      this.mfCancel.hidden = false;
+      this.mfMsg.textContent = '';
+      this.mfId.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      this.mfLabel.focus();
+    }
+
+    /** 清空表单，回到「新建」态。 */
+    resetForm() {
+      this.mfEditing.value = '';
+      this.modelForm.reset();
+      this.mfId.disabled = false;
+      this.mfContext.value = '128000';
+      this.mfOutput.value = '8192';
+      this.mfApi.value = this.apiOptions[0].id;
+      this.mfKeyHint.textContent = '加密后入库，之后只能看到掩码。留空表示不修改（新建时则是不配）。';
+      this.mfSubmit.textContent = '保存';
+      this.mfCancel.hidden = true;
+      this.mfMsg.textContent = '';
+      this.setKeyVisible(false);   // 回到密文态，别把上次的明文状态带过来
+      this.probeBox.hidden = true; // 上次的测试结果不该留着误导
+      this.probeBox.textContent = '';
+    }
+
+    /** 表单校验没过时：把错误写在表单底部，同时把焦点和红框落到对应输入框上。 */
+    focusField(el, message) {
+      this.mfMsg.textContent = message;
+      el.focus();
+      el.classList.add('invalid');
+      setTimeout(() => el.classList.remove('invalid'), 1600);
+    }
+
+    async submitModelForm(e) {
+      e.preventDefault();
+      this.mfMsg.textContent = '';
+
+      const editing = this.mfEditing.value;
+      // 新建时再洗一遍：万一用户没触发 input 事件（比如自动填充）
+      const id = editing || this.cleanModelId(this.mfId.value);
+      const label = this.mfLabel.value.trim();
+      const baseURL = this.mfBaseURL.value.trim();
+
+      // 前端先拦一遍。后端也会校验，但让用户等一次网络往返才知道「名字没填」
+      // 体验很差 —— 而且错误信息出现在表单底部，容易看不见。
+      if (!id) return this.focusField(this.mfId, 'Provider ID 不能为空');
+      if (!AdminModelsPanel.MODEL_ID_RE_FE.test(id)) {
+        return this.focusField(this.mfId, 'ID 要以小写字母开头，只能用字母、数字和 - . _');
+      }
+      if (!label) return this.focusField(this.mfLabel, '显示名称不能为空');
+      if (!baseURL) return this.focusField(this.mfBaseURL, 'API 地址不能为空');
+      if (!/^https?:\/\//i.test(baseURL)) {
+        return this.focusField(this.mfBaseURL, 'API 地址要以 http:// 或 https:// 开头');
+      }
+
+      const payload = {
+        id,
+        label,
+        baseURL,
+        api: this.mfApi.value,
+        model: this.mfModel.value.trim() || id,
+        contextWindow: Number(this.mfContext.value) || 128000,
+        maxOutput: Number(this.mfOutput.value) || 8192,
+        supportsTools: this.mfTools.checked,
+        supportsVision: this.mfVision.checked,
+        reasoning: this.mfReasoning.checked,
+        enabled: this.mfEnabled.checked,
+      };
+      // key 三态：编辑时空着 = 不改；新建时不传 = 不配
+      const typedKey = this.mfKey.value.trim();
+      if (typedKey) payload.apiKey = typedKey;
+      else if (!editing) payload.apiKey = '';
+
+      // 地址不以 /v1 结尾只警告不拦：少数网关确实不带 /v1，
+      // 但绝大多数 OpenAI 兼容服务都要，写错了会 404 且很难查。
+      if (!/\/v1\/?$/.test(baseURL)) {
+        this.mfMsg.textContent = '提示：OpenAI 兼容地址通常以 /v1 结尾，确认一下再保存（仍然可以保存）';
+      }
+
+      this.mfSubmit.disabled = true;
+      this.mfSubmit.textContent = editing ? '保存中…' : '添加中…';
+      try {
+        const url = '/api/admin/models' + (editing ? '?id=' + encodeURIComponent(editing) : '');
+        await this.ui.api(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        this.ui.showMsg(true, editing ? '已保存「' + payload.label + '」' : '已添加「' + payload.label + '」');
+        this.resetForm();
+        await this.reloadModels();
+      } catch (err) {
+        this.mfMsg.textContent = err.message;   // 表单错误就地显示，比顶部提示更靠近操作点
+      } finally {
+        this.mfSubmit.disabled = false;
+        // 用触发时的 editing 判断：resetForm() 已经把 mfEditing 清空了
+        this.mfSubmit.textContent = editing ? '保存修改' : '保存';
+      }
+    }
+
+    // -------------------------------------------------------------- 测试连接
+
+    /* ----------------------------------------------------------------
+       保存前先试一次，把两类最容易犯、又最难自查的错误当场暴露：
+         1. API 地址填成官网页面 → /models 返回 404
+         2. 模型 ID 打错         → /chat/completions 返回 model_not_found
+
+       不写库，所以填错了也没关系，改完再点一次就行。
+       ---------------------------------------------------------------- */
+
+    /** 测试结果里的单步行（图标 + 文字）。 */
+    probeLine(step) {
+      const row = document.createElement('div');
+      row.className = 'probeRow ' + (step.ok ? 'ok' : 'bad');
+      const icon = document.createElement('span');
+      icon.className = 'probeIcon';
+      icon.textContent = step.ok ? '✓' : '✕';
+      const text = document.createElement('span');
+      text.className = 'probeText';
+      text.textContent = (step.name ? step.name + '：' : '') + step.detail;
+      row.appendChild(icon);
+      row.appendChild(text);
+      return row;
+    }
+
+    renderProbe(data) {
+      this.probeBox.hidden = false;
+      this.probeBox.textContent = '';
+      this.probeBox.className = 'probeBox ' + (data.ok ? 'ok' : 'bad');
+
+      if (data.step1) this.probeBox.appendChild(this.probeLine(data.step1));
+      if (data.step2) this.probeBox.appendChild(this.probeLine(data.step2));
+
+      // 地址和密钥都通了，但模型 id 不在网关清单里 —— 单独提醒一句
+      if (data.ok && data.modelInGateway === false) {
+        const warn = document.createElement('div');
+        warn.className = 'probeNote';
+        warn.textContent = `注意：「${this.mfModel.value.trim() || this.mfId.value.trim()}」不在网关返回的模型清单里，`
+          + '但调用是成功的。如果之后报 model_not_found，改这个字段。';
+        this.probeBox.appendChild(warn);
+      }
+
+      // 成功时把网关的模型清单列出来，方便照着填「实际模型 ID」
+      if (data.gatewayModels && data.gatewayModels.length) {
+        const list = document.createElement('div');
+        list.className = 'probeNote';
+        list.textContent = `网关共提供 ${data.gatewayCount} 个模型：`
+          + data.gatewayModels.join('、');
+        this.probeBox.appendChild(list);
+      }
+    }
+
+    async probeConnection() {
+      const baseURL = this.mfBaseURL.value.trim();
+      const typedKey = this.mfKey.value.trim();
+
+      // 编辑已有模型时不填 key 也能测 —— 服务端会用库里那个
+      if (!baseURL) {
+        this.probeBox.hidden = false;
+        this.probeBox.className = 'probeBox bad';
+        this.probeBox.textContent = '先填 API 地址';
+        return;
+      }
+
+      this.mfProbe.disabled = true;
+      const old = this.mfProbe.textContent;
+      this.mfProbe.textContent = '测试中…';
+
+      try {
+        // 不用 api()：它在 ok:false 时直接抛错，而这里需要读分步结果来渲染
+        const res = await fetch('/api/admin/models/probe', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            id: this.mfEditing.value || this.mfId.value.trim(),
+            baseURL,
+            model: this.mfModel.value.trim(),
+            apiKey: typedKey,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.message || '请求失败');
+        this.renderProbe(data);
+      } catch (err) {
+        this.probeBox.hidden = false;
+        this.probeBox.className = 'probeBox bad';
+        this.probeBox.textContent = err.message || '测试失败';
+      } finally {
+        this.mfProbe.disabled = false;
+        this.mfProbe.textContent = old;
+      }
+    }
+
+    // -------------------------------------------------------------- 密钥显隐
+
+    /* ----------------------------------------------------------------
+       默认密文（password）。点眼睛切成明文看自己填了什么。
+       为什么需要：粘贴的 key 常常多一个空格或少了几个字符，
+       密文状态下根本看不出来，只能反复重填。
+       ---------------------------------------------------------------- */
+
+    setKeyVisible(show) {
+      this.mfKey.type = show ? 'text' : 'password';
+      this.mfKeyEye.setAttribute('aria-pressed', show ? 'true' : 'false');
+      this.mfKeyEye.title = show ? '隐藏' : '显示';
+      // 睁眼 / 闭眼两个图形切换
+      this.mfKeyEye.querySelectorAll('.eyeOpen').forEach((el) => { el.style.display = show ? 'none' : ''; });
+      this.mfKeyEye.querySelectorAll('.eyeOff').forEach((el) => { el.style.display = show ? '' : 'none'; });
+      this.mfKeyEye.classList.toggle('on', show);
+    }
+
+    onKeyEyeClick() {
+      this.setKeyVisible(this.mfKey.type === 'password');
+      // 切回密文时不保留焦点处的光标位置，直接选中便于整段替换
+      if (this.mfKey.type === 'password') this.mfKey.focus();
+    }
+
+    // -------------------------------------------------------------- Provider ID 实时清洗
+
+    /* ----------------------------------------------------------------
+       后端只认 [a-z][a-z0-9._-]*，但输入框不管这些。
+       用户在「open design」里敲个空格，要等点保存才被后端拒，
+       还看不懂为什么。这里输入时就转好：
+         空格 → 连字符（「open design」比「opendesign」更符合直觉）
+         大写 → 小写
+         其它非法字符 → 直接删掉
+       ---------------------------------------------------------------- */
+
+    cleanModelId(raw) {
+      let v = String(raw ?? '')
+        .toLowerCase()
+        .replace(/\s+/g, '-')                 // 空格转连字符
+        .replace(/[^a-z0-9._-]/g, '');        // 其余非法字符删掉
+      // 首字符必须是小写字母：如果开头是数字 / 符号，先补一个 a
+      if (v && !/^[a-z]/.test(v)) v = 'a' + v.replace(/^[^a-z0-9._-]+/, '');
+      return v.slice(0, 64);
+    }
+
+    onModelIdInput() {
+      const before = this.mfId.value;
+      const after = this.cleanModelId(before);
+      if (after !== before) {
+        // 记住光标位置，避免中途输入时跳到末尾
+        const pos = Math.max(0, this.mfId.selectionStart - (before.length - after.length));
+        this.mfId.value = after;
+        try { this.mfId.setSelectionRange(pos, pos); } catch { /* 某些浏览器在 type=number 上不支持 */ }
+      }
+      // 编辑态不改 id，也不做校验
+      if (this.mfEditing.value) return;
+      if (!after) { this.mfMsg.textContent = ''; return; }
+      this.mfMsg.textContent = AdminModelsPanel.MODEL_ID_RE_FE.test(after) ? '' : 'ID 要以小写字母开头';
+    }
+  }
+
+  /** 首页轮播位分区：可选站点下拉、轮播位列表、增删改、启用开关、上移下移。 */
+  class AdminBannersPanel {
+    constructor(ui, page) {
+      this.ui = ui;
+      this.page = page;
+      this.bannersBox = document.getElementById('bannersBox');
+      this.bannerForm = document.getElementById('bannerForm');
+      this.bannerSite = document.getElementById('bannerSite');
+      this.bannerTitle = document.getElementById('bannerTitle');
+      this.bannerSubtitle = document.getElementById('bannerSubtitle');
+      this.bannerAdd = document.getElementById('bannerAdd');
+      this.bannerMax = document.getElementById('bannerMax');
+
+      this.bannerState = { banners: [], sites: [], max: 10 };
+    }
+
+    init() {
+      this.bannerForm.addEventListener('submit', (e) => this.addBanner(e));
+    }
+
+    /** 下拉里每个站点一行：/用户名/站名。站点很多时浏览器自带的筛选够用。 */
+    renderBannerSiteOptions(sites) {
+      this.bannerSite.textContent = '';
+      if (!sites.length) {
+        const opt = document.createElement('option');
+        opt.value = '';
+        opt.textContent = '还没有可选的在线页面';
+        this.bannerSite.appendChild(opt);
+        this.bannerAdd.disabled = true;
+        return;
+      }
+      this.bannerAdd.disabled = false;
+      sites.forEach((s) => {
+        const opt = document.createElement('option');
+        opt.value = String(s.id);
+        opt.textContent = s.label + (s.title ? ' · ' + s.title : '');
+        this.bannerSite.appendChild(opt);
+      });
+    }
+
+    /** 一行一个轮播位：顺序、指向的页面、标题覆盖、启用开关、上移下移、删除。 */
+    renderBanners() {
+      this.bannersBox.textContent = '';
+      this.bannerMax.textContent = this.bannerState.max;
+
+      if (!this.bannerState.banners.length) {
+        this.bannersBox.innerHTML = '<div class="empty" style="padding:16px 0">还没有配置轮播位，首页不会显示轮播。</div>';
+        return;
+      }
+
+      this.bannerState.banners.forEach((b, i) => {
+        const row = document.createElement('div');
+        row.className = 'bannerRow';
+
+        const order = document.createElement('span');
+        order.className = 'bOrder';
+        order.textContent = String(i + 1);
+        row.appendChild(order);
+
+        const main = document.createElement('div');
+        main.className = 'bMain';
+        const link = document.createElement('a');
+        link.href = b.site.url;
+        link.target = '_blank';
+        link.rel = 'noopener';
+        link.textContent = '/' + b.site.owner + '/' + b.site.name;
+        main.appendChild(link);
+
+        const meta = document.createElement('div');
+        meta.className = 'muted';
+        meta.style.fontSize = '12px';
+        meta.textContent = (b.title || b.site.title || b.site.name)
+          + (b.subtitle || b.site.description ? ' · ' + (b.subtitle || b.site.description) : '')
+          + (b.site.status === 'active' ? '' : ' · 站点已下线，首页不显示');
+        main.appendChild(meta);
+        row.appendChild(main);
+
+        const enabledWrap = document.createElement('label');
+        enabledWrap.className = 'bToggle';
+        const toggle = document.createElement('input');
+        toggle.type = 'checkbox';
+        toggle.checked = b.enabled;
+        toggle.addEventListener('change', () => this.saveBanner(b, { enabled: toggle.checked }));
+        enabledWrap.appendChild(toggle);
+        enabledWrap.appendChild(document.createTextNode(' 启用'));
+        row.appendChild(enabledWrap);
+
+        const actions = document.createElement('div');
+        actions.className = 'row';
+        actions.style.cssText = 'gap:6px;flex:none';
+
+        const up = this.ui.tinyButton('↑', 'ghost', () => this.moveBanner(i, -1));
+        up.disabled = i === 0;
+        const down = this.ui.tinyButton('↓', 'ghost', () => this.moveBanner(i, 1));
+        down.disabled = i === this.bannerState.banners.length - 1;
+        actions.appendChild(up);
+        actions.appendChild(down);
+        actions.appendChild(this.ui.tinyButton('删除', 'danger', () => this.removeBanner(b)));
+        row.appendChild(actions);
+
+        this.bannersBox.appendChild(row);
+      });
+    }
+
+    async loadBanners() {
+      const data = await this.ui.api('/api/admin/banners');
+      this.bannerState = data;
+      this.renderBannerSiteOptions(data.sites);
+      this.renderBanners();
+    }
+
+    /** 改一条：整条 PUT，字段原样回传（服务端只覆盖传了的字段）。 */
+    async saveBanner(banner, patch) {
+      try {
+        await this.ui.api('/api/admin/banners/' + banner.id, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            siteId: banner.siteId,
+            title: banner.title,
+            subtitle: banner.subtitle,
+            sortOrder: banner.sortOrder,
+            enabled: banner.enabled,
+            ...patch,
+          }),
+        });
+        this.ui.showMsg(true, '已保存');
+        await this.loadBanners();
+      } catch (err) {
+        this.ui.showMsg(false, err.message);
+      }
+    }
+
+    /** 上移 / 下移：交换 sortOrder 后逐条保存。 */
+    async moveBanner(index, delta) {
+      const target = index + delta;
+      if (target < 0 || target >= this.bannerState.banners.length) return;
+
+      const list = this.bannerState.banners.slice();
+      [list[index], list[target]] = [list[target], list[index]];
+
+      try {
+        await Promise.all(list.map((b, i) => this.ui.api('/api/admin/banners/' + b.id, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            siteId: b.siteId, title: b.title, subtitle: b.subtitle, sortOrder: i, enabled: b.enabled,
+          }),
+        })));
+        await this.loadBanners();
+      } catch (err) {
+        this.ui.showMsg(false, err.message);
+      }
+    }
+
+    async removeBanner(banner) {
+      if (!confirm('确定删除这一位 /' + banner.site.owner + '/' + banner.site.name + ' 的轮播吗？')) return;
+      try {
+        await this.ui.api('/api/admin/banners/' + banner.id, { method: 'DELETE' });
+        this.ui.showMsg(true, '已删除这一位');
+        await this.loadBanners();
+      } catch (err) {
+        this.ui.showMsg(false, err.message);
+      }
+    }
+
+    async addBanner(e) {
+      e.preventDefault();
+      const siteId = Number(this.bannerSite.value);
+      if (!siteId) { this.ui.showMsg(false, '先选一个页面'); return; }
+
+      this.bannerAdd.disabled = true;
+      try {
+        await this.ui.api('/api/admin/banners', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            siteId,
+            title: this.bannerTitle.value,
+            subtitle: this.bannerSubtitle.value,
+            sortOrder: this.bannerState.banners.length,
+            enabled: true,
+          }),
+        });
+        this.bannerTitle.value = '';
+        this.bannerSubtitle.value = '';
+        this.ui.showMsg(true, '已添加轮播位');
+        await this.loadBanners();
+      } catch (err) {
+        this.ui.showMsg(false, err.message);
+      } finally {
+        this.bannerAdd.disabled = false;
+      }
+    }
+  }
+
+  /**
+   * 管理后台页面控制器：组合通用 UI 辅助与用户 / 页面 / 模型 / 轮播四个分区，
+   * 负责首次加载与整页刷新。
+   */
+  class AdminPage {
+    static PAGE_SIZE = 10;
+
+    constructor() {
+      this.ui = new AdminUi();
+      this.summary = document.getElementById('summary');
+      this.usersPanel = new AdminUsersPanel(this.ui, this);
+      this.sitesPanel = new AdminSitesPanel(this.ui, this);
+      this.modelsPanel = new AdminModelsPanel(this.ui, this);
+      this.bannersPanel = new AdminBannersPanel(this.ui, this);
+    }
+
+    init() {
+      this.usersPanel.init();
+      this.sitesPanel.init();
+      this.modelsPanel.init();
+      this.bannersPanel.init();
+      this.loadAll();
+    }
+
+    /**
+     * 首次加载 / 手工刷新：先拉 /api/me 校验登录态，再让两张表各刷一次，
+     * 然后拉轮播位和模型列表。
+     * 页面初始渲染走这里；之后的翻页、搜索、封禁、下线、改模型都只调各自的 reload。
+     * 陷阱：/api/me 对匿名请求也返回 200 + user:null，真正拦住非管理员的是
+     * 各管理接口的 401 / 403（让 api() 抛错），结果只剩一条错误提示、表格保持空白。
+     */
+    async loadAll() {
+      try {
+        await this.ui.api('/api/me');
+
+        const users = await this.usersPanel.reloadUsers();
+        const sites = await this.sitesPanel.reloadSites();
+        if (users && sites) {
+          this.summary.textContent = users.total + ' 个用户 · ' + sites.total + ' 个页面';
+        }
+
+        await this.modelsPanel.reloadModels();
+        await this.bannersPanel.loadBanners();
+      } catch (err) {
+        this.ui.showMsg(false, err.message);
+      }
+    }
+  }
+
+  MP.topbar({ active: 'create' });
+  new AdminPage().init();
+})();
 </script>
 </body>
 </html>

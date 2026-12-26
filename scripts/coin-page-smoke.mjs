@@ -153,6 +153,13 @@ async function main() {
     // ---------------------------------------------------------- 观看页投币
     console.log('\n观看页投币');
     await cdp.goto(BASE + VIEW_PATH);
+    // 观看页的 /me 与 stats 是 load 之后才回来的，慢网络下 300ms 固定等待不够；
+    // 等到操作栏按钮真正渲染出来再断言，避免把加载竞态误报成功能失败。
+    for (let i = 0; i < 40; i += 1) {
+      if (await cdp.eval("document.querySelectorAll('.wact .wbtn').length >= 3")) break;
+      await sleep(250);
+    }
+    await sleep(250);
 
     const coinBtnText = await cdp.eval(`(async () => {
       const me = await MP.me();

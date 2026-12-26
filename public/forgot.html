@@ -53,130 +53,142 @@
 
 <script src="/_assets/app.js"></script>
 <script>
-document.getElementById('brand').innerHTML = MP.icon('logo') + 'MinePage';
-
-const form = document.getElementById('form');
-const done = document.getElementById('done');
-const msg = document.getElementById('msg');
-const emailInput = document.getElementById('email');
-const codeInput = document.getElementById('code');
-const passwordInput = document.getElementById('password');
-const sendCodeBtn = document.getElementById('sendCode');
-const codeHint = document.getElementById('codeHint');
-
-/** 在表单下方显示一条错误 / 提示；成功后的那块「已改好」提示是另一个 DOM（done），不走这里。 */
-function showMsg(ok, text) {
-  msg.hidden = false;
-  msg.className = 'result ' + (ok ? 'ok' : 'err');
-  msg.textContent = text;
-}
-
-/** 邮箱格式是否合法（只做最宽松的形状校验）；它同时决定发送按钮能不能点。 */
-const emailOk = () => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailInput.value.trim());
-
-let countdown = 0;
-let timer = null;
-
-/**
- * 禁用「发送验证码」按钮并按秒倒计时，结束后文案改成「重新发送」，
- * 且此时是否可点取决于邮箱格式是否合法（和输入框的 input 监听是同一套判断）。
- * 副作用：覆盖模块级的 timer；本文件只在发送成功后调用，所以按钮已经处于禁用状态。
- */
-function startCountdown(seconds) {
-  countdown = seconds;
-  sendCodeBtn.disabled = true;
-  timer = setInterval(() => {
-    countdown -= 1;
-    if (countdown <= 0) {
-      clearInterval(timer);
-      sendCodeBtn.disabled = !emailOk();
-      sendCodeBtn.textContent = '重新发送';
-    } else {
-      sendCodeBtn.textContent = countdown + ' 秒';
+(() => {
+  class ForgotPasswordPage {
+    constructor() {
+      this.form = document.getElementById('form');
+      this.done = document.getElementById('done');
+      this.msg = document.getElementById('msg');
+      this.emailInput = document.getElementById('email');
+      this.codeInput = document.getElementById('code');
+      this.passwordInput = document.getElementById('password');
+      this.sendCodeBtn = document.getElementById('sendCode');
+      this.codeHint = document.getElementById('codeHint');
+      this.countdown = 0;
+      this.timer = null;
     }
-  }, 1000);
-}
 
-emailInput.addEventListener('input', () => {
-  if (countdown <= 0) sendCodeBtn.disabled = !emailOk();
-});
-
-/**
- * 发一个 JSON POST 并返回解析后的响应体。
- * 注意：不看 HTTP 状态码，成败一律由调用方判断 data.ok；而且服务端对「邮箱没注册过」
- * 故意也回 ok: true（防探测），所以 data.ok 不等于验证码真的发出去了。
- */
-async function post(url, payload) {
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-  return res.json();
-}
-
-sendCodeBtn.addEventListener('click', async () => {
-  if (!emailOk()) {
-    showMsg(false, '先填一个正确的邮箱');
-    return;
-  }
-
-  sendCodeBtn.disabled = true;
-  try {
-    // 服务端不区分邮箱存不存在，回复永远一样；没收到就去翻垃圾箱
-    const data = await post('/api/auth/forgot-password', { email: emailInput.value.trim() });
-
-    if (data.ok) {
-      codeHint.textContent = '如果这个邮箱注册过，验证码已发出，10 分钟内有效';
-      startCountdown(60);
-    } else {
-      codeHint.textContent = data.message || '发送失败';
-      sendCodeBtn.disabled = false;
+    /** 在表单下方显示一条错误 / 提示；成功后的那块「已改好」提示是另一个 DOM（done），不走这里。 */
+    showMsg(ok, text) {
+      this.msg.hidden = false;
+      this.msg.className = 'result ' + (ok ? 'ok' : 'err');
+      this.msg.textContent = text;
     }
-  } catch (err) {
-    codeHint.textContent = '网络出问题了：' + err.message;
-    sendCodeBtn.disabled = false;
-  }
-});
 
-form.addEventListener('submit', async (e) => {
-  e.preventDefault();
-
-  if (!emailOk()) {
-    showMsg(false, '邮箱格式不对');
-    return;
-  }
-  if (!/^\d{6}$/.test(codeInput.value.trim())) {
-    showMsg(false, '请输入 6 位邮箱验证码');
-    return;
-  }
-  if (passwordInput.value.length < 6) {
-    showMsg(false, '新密码至少 6 位');
-    return;
-  }
-
-  const button = document.getElementById('submit');
-  button.disabled = true;
-
-  try {
-    const data = await post('/api/auth/reset-password', {
-      email: emailInput.value.trim(),
-      code: codeInput.value.trim(),
-      password: passwordInput.value,
-    });
-
-    if (data.ok) {
-      form.hidden = true;
-      done.hidden = false;
-    } else {
-      showMsg(false, data.message || '重置失败');
+    /** 邮箱格式是否合法（只做最宽松的形状校验）；它同时决定发送按钮能不能点。 */
+    emailOk() {
+      return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(this.emailInput.value.trim());
     }
-  } catch (err) {
-    showMsg(false, '网络出问题了：' + err.message);
-  } finally {
-    button.disabled = false;
+
+    /**
+     * 禁用「发送验证码」按钮并按秒倒计时，结束后文案改成「重新发送」，
+     * 且此时是否可点取决于邮箱格式是否合法（和输入框的 input 监听是同一套判断）。
+     * 副作用：覆盖实例字段 this.timer；本文件只在发送成功后调用，所以按钮已经处于禁用状态。
+     */
+    startCountdown(seconds) {
+      this.countdown = seconds;
+      this.sendCodeBtn.disabled = true;
+      this.timer = setInterval(() => {
+        this.countdown -= 1;
+        if (this.countdown <= 0) {
+          clearInterval(this.timer);
+          this.sendCodeBtn.disabled = !this.emailOk();
+          this.sendCodeBtn.textContent = '重新发送';
+        } else {
+          this.sendCodeBtn.textContent = this.countdown + ' 秒';
+        }
+      }, 1000);
+    }
+
+    /**
+     * 发一个 JSON POST 并返回解析后的响应体。
+     * 注意：不看 HTTP 状态码，成败一律由调用方判断 data.ok；而且服务端对「邮箱没注册过」
+     * 故意也回 ok: true（防探测），所以 data.ok 不等于验证码真的发出去了。
+     */
+    async post(url, payload) {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      return res.json();
+    }
+
+    async onSendCode() {
+      if (!this.emailOk()) {
+        this.showMsg(false, '先填一个正确的邮箱');
+        return;
+      }
+
+      this.sendCodeBtn.disabled = true;
+      try {
+        // 服务端不区分邮箱存不存在，回复永远一样；没收到就去翻垃圾箱
+        const data = await this.post('/api/auth/forgot-password', { email: this.emailInput.value.trim() });
+
+        if (data.ok) {
+          this.codeHint.textContent = '如果这个邮箱注册过，验证码已发出，10 分钟内有效';
+          this.startCountdown(60);
+        } else {
+          this.codeHint.textContent = data.message || '发送失败';
+          this.sendCodeBtn.disabled = false;
+        }
+      } catch (err) {
+        this.codeHint.textContent = '网络出问题了：' + err.message;
+        this.sendCodeBtn.disabled = false;
+      }
+    }
+
+    async onSubmit(e) {
+      e.preventDefault();
+
+      if (!this.emailOk()) {
+        this.showMsg(false, '邮箱格式不对');
+        return;
+      }
+      if (!/^\d{6}$/.test(this.codeInput.value.trim())) {
+        this.showMsg(false, '请输入 6 位邮箱验证码');
+        return;
+      }
+      if (this.passwordInput.value.length < 6) {
+        this.showMsg(false, '新密码至少 6 位');
+        return;
+      }
+
+      const button = document.getElementById('submit');
+      button.disabled = true;
+
+      try {
+        const data = await this.post('/api/auth/reset-password', {
+          email: this.emailInput.value.trim(),
+          code: this.codeInput.value.trim(),
+          password: this.passwordInput.value,
+        });
+
+        if (data.ok) {
+          this.form.hidden = true;
+          this.done.hidden = false;
+        } else {
+          this.showMsg(false, data.message || '重置失败');
+        }
+      } catch (err) {
+        this.showMsg(false, '网络出问题了：' + err.message);
+      } finally {
+        button.disabled = false;
+      }
+    }
+
+    init() {
+      this.emailInput.addEventListener('input', () => {
+        if (this.countdown <= 0) this.sendCodeBtn.disabled = !this.emailOk();
+      });
+      this.sendCodeBtn.addEventListener('click', () => this.onSendCode());
+      this.form.addEventListener('submit', (e) => this.onSubmit(e));
+    }
   }
-});
+
+  document.getElementById('brand').innerHTML = MP.icon('logo') + 'MinePage';
+  new ForgotPasswordPage().init();
+})();
 </script>
 </body>
 </html>

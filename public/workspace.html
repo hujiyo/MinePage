@@ -121,1503 +121,1615 @@
 <script src="/_assets/app.js"></script>
 <script src="/_assets/studio.js"></script>
 <script>
-const NAME = decodeURIComponent(location.pathname.split('/').pop());
-let USERNAME = '';
-let SITE = { name: NAME, status: 'draft', title: '' };
-let FILES = [];
-let currentPath = '';
-let savedText = '';
-let dirty = false;
-let sending = false;
+(() => {
+  /* ---------------------------------------------------------------- 工作区页面（组合根、三栏布局、启动、导出/发布） */
 
-// 会话
-let THREADS = [];
-let threadId = 0;          // 当前会话；0 表示还没选（首次进来自动落到最近一个）
+  class WorkspacePage {
+    constructor() {
+      this.NAME = decodeURIComponent(location.pathname.split('/').pop());
+      this.USERNAME = '';
+      this.SITE = { name: this.NAME, status: 'draft', title: '' };
 
-const msgs = document.getElementById('msgs');
-const input = document.getElementById('input');
-const send = document.getElementById('send');
-const frame = document.getElementById('frame');
-const fileList = document.getElementById('fileList');
-const code = document.getElementById('code');
-const gutter = document.getElementById('gutter');
-const editPath = document.getElementById('editPath');
-const editState = document.getElementById('editState');
-const saveFile = document.getElementById('saveFile');
-const codeWrap = document.getElementById('codeWrap');
-const editEmpty = document.getElementById('editEmpty');
-const threadList = document.getElementById('threadList');
-const modelPick = document.getElementById('modelPick');
-const modelPickLabel = document.getElementById('modelPickLabel');
-const modePick = document.getElementById('modePick');
-const modePickLabel = document.getElementById('modePickLabel');
-const attachBar = document.getElementById('attachBar');
-const attachList = document.getElementById('attachList');
-const attachHint = document.getElementById('attachHint');
-const plus = document.getElementById('plus');
-const filePick = document.getElementById('filePick');
-const wsSide = document.getElementById('wsSide');
-const wsChat = document.getElementById('wsChat');
-const gripSide = document.getElementById('gripSide');
-const gripChat = document.getElementById('gripChat');
-const sideToggle = document.getElementById('sideToggle');
-const chatTitle = document.getElementById('chatTitle');
-const chatMore = document.getElementById('chatMore');
+      // 三块区域的宽度记在 localStorage：同一台机器上换个草稿进来还是自己调好的比例。
+      // 只存 px 不存百分比：窗口缩放时按百分比换算会让「我调好的对话栏」忽然变宽变窄。
+      this.LAYOUT_KEY = 'mp.wsLayout';
+      this.LAYOUT_DEFAULT = { side: 200, chat: 380, sideHidden: false };
+      this.SIDE_MIN = 140;
+      this.CHAT_MIN = 280;
+      this.PANE_MIN = 320;   // 预览区至少留这么宽，否则调宽度时会把预览挤没
 
-if (!/^[a-z0-9-]+$/.test(NAME)) location.href = '/sites';
+      this.layout = { ...this.LAYOUT_DEFAULT };
+      this.gripStates = [];
 
-MP.topbar({ active: 'create' });
-MP.autoGrow(input);
+      this.frame = document.getElementById('frame');
+      this.wsSide = document.getElementById('wsSide');
+      this.wsChat = document.getElementById('wsChat');
+      this.gripSide = document.getElementById('gripSide');
+      this.gripChat = document.getElementById('gripChat');
+      this.sideToggle = document.getElementById('sideToggle');
 
-/* ---------------------------------------------------------------- 三栏宽度与折叠 */
+      this.sideToggle.addEventListener('click', () => this.setSideHidden(!this.layout.sideHidden));
+      document.addEventListener('keydown', (e) => this.onGlobalKeydown(e));
 
-// 三块区域的宽度记在 localStorage：同一台机器上换个草稿进来还是自己调好的比例。
-// 只存 px 不存百分比：窗口缩放时按百分比换算会让「我调好的对话栏」忽然变宽变窄。
-const LAYOUT_KEY = 'mp.wsLayout';
-const LAYOUT_DEFAULT = { side: 200, chat: 380, sideHidden: false };
-const SIDE_MIN = 140;
-const CHAT_MIN = 280;
-const PANE_MIN = 320;   // 预览区至少留这么宽，否则调宽度时会把预览挤没
+      this.editor = new CodeEditor(this);
+      this.preview = new PreviewController(this);
+      this.conversation = new ConversationController(this);
 
-let layout = { ...LAYOUT_DEFAULT };
-
-function readLayout() {
-  try {
-    const raw = JSON.parse(localStorage.getItem(LAYOUT_KEY) || '{}');
-    const pick = (v, def, min) => (Number.isFinite(v) ? Math.max(min, Math.round(v)) : def);
-    return {
-      side: pick(raw.side, LAYOUT_DEFAULT.side, SIDE_MIN),
-      chat: pick(raw.chat, LAYOUT_DEFAULT.chat, CHAT_MIN),
-      sideHidden: Boolean(raw.sideHidden),
-    };
-  } catch {
-    return { ...LAYOUT_DEFAULT };
-  }
-}
-
-function saveLayout() {
-  try { localStorage.setItem(LAYOUT_KEY, JSON.stringify(layout)); } catch { /* 无痕模式等 */ }
-}
-
-/** 把当前 layout 应用到 DOM 上。折叠时侧栏宽度归零、拖条一起藏起来。 */
-function applyLayout() {
-  document.querySelector('.wsMain').classList.toggle('sideHidden', layout.sideHidden);
-  wsSide.style.width = layout.sideHidden ? '0px' : layout.side + 'px';
-  wsChat.style.width = layout.chat + 'px';
-  gripSide.hidden = layout.sideHidden;
-  syncToggle();
-}
-
-function syncToggle() {
-  sideToggle.classList.toggle('collapsed', layout.sideHidden);
-  const label = layout.sideHidden ? '展开会话栏 Ctrl+B' : '收起会话栏 Ctrl+B';
-  sideToggle.title = label;
-  sideToggle.setAttribute('aria-label', label);
-}
-
-function setSideHidden(hidden) {
-  layout.sideHidden = hidden;
-  applyLayout();
-  saveLayout();
-}
-
-sideToggle.addEventListener('click', () => setSideHidden(!layout.sideHidden));
-
-document.addEventListener('keydown', (e) => {
-  // Ctrl+B / Cmd+B：和大多数编辑器一致
-  if ((e.ctrlKey || e.metaKey) && (e.key === 'b' || e.key === 'B')) {
-    e.preventDefault();
-    setSideHidden(!layout.sideHidden);
-  }
-});
-
-/**
- * 给一根拖条装上左右拖动。
- * @param {HTMLElement} grip 拖条
- * @param {HTMLElement} target 要改宽度的栏
- * @param {'side'|'chat'} key layout 里对应的字段
- * @param {number} min 这栏的最小宽度
- * @param {(delta:number)=>number} maxOf 这栏最多能拉多宽（要扣掉旁边几栏）
- */
-function bindGrip(grip, target, key, min, maxOf) {
-  let dragging = false;
-  let startX = 0;
-  let startW = 0;
-
-  const onMove = (e) => {
-    if (!dragging) return;
-    const x = e.touches ? e.touches[0].clientX : e.clientX;
-    const next = Math.min(Math.max(startW + (x - startX), min), maxOf(x));
-    target.style.width = next + 'px';
-    layout[key] = Math.round(next);
-    // 拖动过程中实时重算预览缩放
-    frame.classList.add('resizing');
-  };
-
-  const onUp = () => {
-    if (!dragging) return;
-    dragging = false;
-    grip.classList.remove('on');
-    document.body.classList.remove('dragging');
-    frame.classList.remove('resizing');
-    saveLayout();
-  };
-
-  const onDown = (e) => {
-    if (e.button !== undefined && e.button !== 0) return;
-    dragging = true;
-    startX = e.touches ? e.touches[0].clientX : e.clientX;
-    startW = target.getBoundingClientRect().width;
-    grip.classList.add('on');
-    document.body.classList.add('dragging');
-    e.preventDefault();
-  };
-
-  grip.addEventListener('mousedown', onDown);
-  grip.addEventListener('touchstart', onDown, { passive: false });
-  document.addEventListener('mousemove', onMove);
-  document.addEventListener('touchmove', onMove, { passive: false });
-  document.addEventListener('mouseup', onUp);
-  document.addEventListener('touchend', onUp);
-
-  // 双击恢复默认宽度
-  grip.addEventListener('dblclick', () => {
-    layout[key] = LAYOUT_DEFAULT[key];
-    applyLayout();
-    saveLayout();
-  });
-}
-
-function initLayout() {
-  layout = readLayout();
-  applyLayout();
-
-  bindGrip(gripSide, wsSide, 'side', SIDE_MIN, () => {
-    // 会话栏最多拉到「整个主区减去对话栏最小值、预览最小值、两根拖条」
-    const total = document.querySelector('.wsMain').getBoundingClientRect().width;
-    return Math.max(SIDE_MIN, total - layout.chat - PANE_MIN - 12);
-  });
-
-  bindGrip(gripChat, wsChat, 'chat', CHAT_MIN, () => {
-    const total = document.querySelector('.wsMain').getBoundingClientRect().width;
-    const sideW = layout.sideHidden ? 0 : layout.side;
-    return Math.max(CHAT_MIN, total - sideW - PANE_MIN - 12);
-  });
-
-  // 窗口变小有可能把预览挤到看不见：收一下对话栏，别去动用户主动调的会话栏
-  window.addEventListener('resize', () => {
-    const total = document.querySelector('.wsMain').getBoundingClientRect().width;
-    const sideW = layout.sideHidden ? 0 : layout.side;
-    const avail = total - sideW - PANE_MIN - 12;
-    if (layout.chat > avail && avail >= CHAT_MIN) {
-      layout.chat = Math.round(avail);
-      applyLayout();
+      this.bindPageEvents();
     }
-  });
-}
 
-/* ---------------------------------------------------------------- 顶栏与预览 */
+    init() {
+      if (!/^[a-z0-9-]+$/.test(this.NAME)) location.href = '/sites';
 
-function reload() {
-  frame.src = MP.draftUrl(USERNAME, NAME) + '?t=' + Date.now();
-}
+      MP.topbar({ active: 'create' });
+      MP.autoGrow(this.conversation.input);
+      // studio.js 不知道站点上下文，把「取图地址」注入给它
+      MP.attachmentUrl = (id) => this.api('/attachments/' + id);
 
-function setTitle() {
-  const t = SITE.title || NAME;
-  document.getElementById('wsTitle').textContent = t;
-  document.title = t + ' · 工作区';
-}
-
-/** 草稿打开后先把预览挂上，不等对话记录。 */
-async function boot() {
-  const me = await MP.me();
-  if (!me) {
-    location.href = '/login?next=' + encodeURIComponent('/workspace/' + NAME);
-    return;
-  }
-  USERNAME = me.username;
-
-  // 用站点详情确认归属与状态（草稿/正式站都能进工作区，草稿才是主场景）
-  try {
-    const data = await MP.api(MP.siteApiOf(USERNAME, NAME, ''));
-    SITE = Object.assign({}, data.site, { name: NAME });
-    setTitle();
-    document.getElementById('wsBadge').textContent = SITE.status === 'draft' ? '草稿' : '已发布';
-  } catch (e) {
-    MP.alert(e.message || '打不开这个站点');
-    location.href = '/sites';
-    return;
-  }
-
-  reload();
-  loadFiles();
-  await loadThreads();
-  await loadModels();
-
-  // 从 /new 带过来的偏好：把模型和模式套到当前会话上，再补发第一条消息
-  const prefsRaw = sessionStorage.getItem('mp:firstPrefs:' + NAME);
-  if (prefsRaw) {
-    sessionStorage.removeItem('mp:firstPrefs:' + NAME);
-    try {
-      const prefs = JSON.parse(prefsRaw);
-      const patch = {};
-      if (prefs.model) patch.model = prefs.model;
-      if (prefs.mode) patch.mode = prefs.mode;
-      if (Object.keys(patch).length) {
-        await patchThread(patch);
-        // loadThreads 已经跑过了，本地会话对象要同步一份，否则 UI 还是旧的
-        const t = THREADS.find((x) => x.id === threadId);
-        if (t) Object.assign(t, patch);
-        syncModelLabel();
-        syncChatTitle();
-      }
-    } catch { /* 偏好存坏了就当没有 */ }
-  }
-
-  // 从 /new 带过来的第一条消息：草稿已经建好，这里补发一次
-  const first = sessionStorage.getItem('mp:firstMessage:' + NAME);
-  const firstAttach = sessionStorage.getItem('mp:firstAttach:' + NAME);
-  if (first !== null || firstAttach) {
-    sessionStorage.removeItem('mp:firstMessage:' + NAME);
-    sessionStorage.removeItem('mp:firstAttach:' + NAME);
-    let attachIds = [];
-    try { attachIds = firstAttach ? JSON.parse(firstAttach) : []; } catch { attachIds = []; }
-    // 直接把附件 id 交给 sendMessage，不用再走一遍上传
-    sendMessage(first || '', attachIds);
-  }
-}
-
-/* ---------------------------------------------------------------- 模型 */
-
-// 模型清单只在进页面时拿一次；切换会话时按会话上记的 model 同步显示
-let MODELS = [];
-let DEFAULT_MODEL = '';
-let MODES = [];
-
-async function loadModels() {
-  try {
-    const data = await MP.api('/api/agent/tools');
-    MODELS = data.models || [];
-    DEFAULT_MODEL = data.defaultModel || '';
-    MODES = data.modes || [];
-  } catch {
-    MODELS = [];
-    DEFAULT_MODEL = '';
-    MODES = [];
-  }
-  syncModelLabel();
-}
-
-/** 当前会话的模型 id（没设就用默认的可用模型）。 */
-function currentModelId() {
-  const t = THREADS.find((x) => x.id === threadId);
-  const wanted = (t && t.model) || DEFAULT_MODEL;
-  const m = MODELS.find((x) => x.id === wanted) || MODELS.find((x) => x.ready);
-  return m ? m.id : '';
-}
-
-/** 当前会话的模式（chat / code）。 */
-function currentMode() {
-  const t = THREADS.find((x) => x.id === threadId);
-  return (t && t.mode) || 'code';
-}
-
-/**
- * 底部两个上拉框：各自独立显示和选择。
- * 没配 key 时模型框置灰不可点，模式框照常可用。
- */
-function syncModelLabel() {
-  const id = currentModelId();
-  const m = MODELS.find((x) => x.id === id);
-  const mode = currentMode();
-  const modeInfo = MODES.find((x) => x.id === mode);
-
-  // 模型框
-  if (!m) {
-    modelPickLabel.textContent = '未接模型';
-    modelPick.title = '服务器还没配置模型，先在环境变量里加 LLM_API_KEY';
-    modelPick.classList.add('off');
-    modelPick.disabled = true;
-  } else {
-    modelPickLabel.textContent = m.label;
-    modelPick.title = `${m.provider} / ${m.model}`;
-    modelPick.classList.remove('off');
-    modelPick.disabled = false;
-  }
-
-  // 模式框
-  modePickLabel.textContent = modeInfo ? modeInfo.label : '编码';
-  modePick.title = modeInfo ? modeInfo.hint : '可以读写文件';
-  modePick.classList.toggle('isChat', mode === 'chat');
-}
-
-/** 把改动落到当前会话上。 */
-async function patchThread(patch) {
-  const t = THREADS.find((x) => x.id === threadId);
-  if (!t) {
-    MP.toast('先建一个会话');
-    return false;
-  }
-  try {
-    await MP.api(api('/threads/' + threadId), { method: 'PUT', body: patch });
-    Object.assign(t, patch);
-    syncModelLabel();
-    syncChatTitle();
-    return true;
-  } catch (e) {
-    MP.toast(e.message || '切换失败');
-    return false;
-  }
-}
-
-/* ---------------------------------------------------------------- 上拉框（下拉面板） */
-// 面板实现放在 studio.js（MP.openListSheet）—— 新建对话页也要用同一份，
-// 两处各写一遍必然走样。这里只负责「点哪个按钮弹什么内容」。
-
-// 模型框：只列真正可用的（有 key + 支持工具）
-modelPick.addEventListener('click', (e) => {
-  e.stopPropagation();
-  if (modelPick.disabled) return;
-
-  const usable = MODELS.filter((m) => m.ready && m.supportsTools);
-  if (!usable.length) {
-    MP.alert('清单里的模型都缺 Key 或不支持工具调用');
-    return;
-  }
-  const cur = currentModelId();
-
-  MP.openListSheet(modelPick, {
-    items: usable.map((m) => ({
-      value: m.id,
-      label: m.label,
-      hint: m.hint,
-      tags: m.supportsVision ? ['能看图'] : [],
-      active: m.id === cur,
-    })),
-    onPick: async (id) => {
-      if (id === cur) return;
-      const ok = await patchThread({ model: id });
-      if (ok) {
-        const label = (MODELS.find((m) => m.id === id) || {}).label || id;
-        MP.toast('已切到 ' + label);
-      }
-    },
-  });
-});
-
-// 模式框
-modePick.addEventListener('click', (e) => {
-  e.stopPropagation();
-  const cur = currentMode();
-
-  MP.openListSheet(modePick, {
-    items: MODES.map((m) => ({
-      value: m.id,
-      label: m.label,
-      hint: m.hint,
-      active: m.id === cur,
-    })),
-    onPick: async (id) => {
-      if (id === cur) return;
-      const ok = await patchThread({ mode: id });
-      if (ok) {
-        const label = (MODES.find((m) => m.id === id) || {}).label || id;
-        MP.toast('已切到「' + label + '」模式');
-      }
-    },
-  });
-});
-
-// 滚动 / 改窗口大小时面板位置就失效了，直接收起。
-// 注意：滚动监听是在 MP.openListSheet 里按需注册的
-//（要区分「滚面板」和「滚页面」），studio.js 里也挂了 resize。
-
-/* ---------------------------------------------------------------- 会话列表 */
-
-const api = (tail) => MP.siteApiOf(USERNAME, NAME, tail);
-
-// studio.js 不知道站点上下文，把「取图地址」注入给它
-MP.attachmentUrl = (id) => api('/attachments/' + id);
-
-async function loadThreads() {
-  try {
-    const data = await MP.api(api('/threads'));
-    THREADS = data.threads || [];
-  } catch {
-    THREADS = [];
-  }
-
-  // 没有任何会话时自动建一个，避免用户面对一个空下拉无从下手
-  if (!THREADS.length) {
-    try {
-      const created = await MP.api(api('/threads'), { method: 'POST', body: {} });
-      THREADS = [created.thread];
-    } catch { /* 建不出来就保持空列表，下面会显示提示 */ }
-  }
-
-  // 首次进入：落到最近更新的那个会话
-  if (!threadId && THREADS.length) threadId = THREADS[0].id;
-
-  renderThreads();
-  await loadMessages();
-}
-
-function renderThreads() {
-  threadList.textContent = '';
-
-  if (!THREADS.length) {
-    const tip = document.createElement('div');
-    tip.className = 'wsThreadEmpty';
-    tip.textContent = '还没有会话';
-    threadList.appendChild(tip);
-    syncChatTitle();
-    return;
-  }
-
-  THREADS.forEach((t) => {
-    const row = document.createElement('div');
-    row.className = 'wsThread' + (t.id === threadId ? ' on' : '');
-    row.dataset.id = String(t.id);
-
-    const name = document.createElement('button');
-    name.type = 'button';
-    name.className = 'wsThreadName';
-    name.textContent = t.title || '未命名会话';
-    name.title = (t.title || '未命名会话') + '（' + (t.msg_count || 0) + ' 条消息）';
-    name.addEventListener('click', () => selectThread(t.id));
-    row.appendChild(name);
-
-    // 更多操作收进一个「⋯」按钮：以后加功能只往菜单里塞，列表行不会被撑爆
-    const more = document.createElement('button');
-    more.type = 'button';
-    more.className = 'wsThreadMore';
-    more.title = '更多操作';
-    more.setAttribute('aria-label', '更多操作');
-    more.setAttribute('aria-haspopup', 'menu');
-    more.innerHTML = '<span aria-hidden="true">···</span>';
-    more.addEventListener('click', (e) => {
-      e.stopPropagation();
-      openThreadMenu(more, t);
-    });
-    row.appendChild(more);
-
-    threadList.appendChild(row);
-  });
-
-  // 会话标题变了、切换了，顶部导航栏的标题要跟着走
-  syncChatTitle();
-}
-
-/* ---------------------------------------------------------------- 会话的「更多」菜单 */
-
-let openMenuEl = null;
-
-/** 关掉当前打开的菜单（如果点的是菜单自己就跳过）。 */
-function closeThreadMenu() {
-  if (openMenuEl) {
-    openMenuEl.remove();
-    openMenuEl = null;
-  }
-}
-
-/**
- * 在按钮旁边弹出操作菜单。
- * @param {HTMLElement} anchor 「⋯」按钮
- * @param {object} thread 对应的会话
- */
-function openThreadMenu(anchor, thread) {
-  // 再点同一个按钮就是收起
-  if (openMenuEl && openMenuEl.dataset.for === String(thread.id)) {
-    closeThreadMenu();
-    return;
-  }
-  closeThreadMenu();
-
-  const menu = document.createElement('div');
-  menu.className = 'wsMenu';
-  menu.dataset.for = String(thread.id);
-  menu.setAttribute('role', 'menu');
-
-  const item = (label, danger, onClick) => {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'wsMenuItem' + (danger ? ' danger' : '');
-    btn.textContent = label;
-    btn.setAttribute('role', 'menuitem');
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      closeThreadMenu();
-      onClick();
-    });
-    menu.appendChild(btn);
-  };
-
-  item('重命名', false, () => renameThread(thread));
-  item('删除', true, () => removeThread(thread));
-
-  document.body.appendChild(menu);
-
-  // 贴着按钮定位，超出视口就往回收
-  const r = anchor.getBoundingClientRect();
-  const mw = menu.offsetWidth;
-  const mh = menu.offsetHeight;
-  let left = r.right - mw;
-  let top = r.bottom + 4;
-  if (left < 8) left = 8;
-  if (left + mw > window.innerWidth - 8) left = window.innerWidth - mw - 8;
-  if (top + mh > window.innerHeight - 8) top = r.top - mh - 4;
-  menu.style.left = left + 'px';
-  menu.style.top = Math.max(8, top) + 'px';
-
-  openMenuEl = menu;
-}
-
-// 点别处 / 按 Esc / 滚动 / 改窗口大小都收起菜单
-document.addEventListener('click', closeThreadMenu);
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeThreadMenu(); });
-document.addEventListener('scroll', closeThreadMenu, true);
-window.addEventListener('resize', closeThreadMenu);
-
-/** 对话栏顶部的标题跟着当前会话说：显示会话名，没会话时显示「对话」。
- *  对话模式的会话名后面挂个「对话」小标，和编码会话区分开。 */
-function syncChatTitle() {
-  const t = THREADS.find((x) => x.id === threadId);
-  const title = (t && t.title) || '对话';
-  const isChat = t && t.mode === 'chat';
-  chatTitle.textContent = isChat ? `${title} · 对话` : title;
-  chatTitle.title = t
-    ? `${title}（${Number(t.msg_count ?? t.msgCount ?? 0)} 条消息，${isChat ? '只聊天不改文件' : '可改文件'}）`
-    : '当前对话';
-  syncModelLabel();
-}
-
-/** 顶部「⋯」：对当前会话开菜单。没有会话时按钮置灰。 */
-chatMore.addEventListener('click', (e) => {
-  e.stopPropagation();
-  const t = THREADS.find((x) => x.id === threadId);
-  if (!t) {
-    MP.toast('还没有会话，先点左上角「＋ 新对话」');
-    return;
-  }
-  openThreadMenu(chatMore, t);
-});
-
-async function selectThread(id) {
-  if (id === threadId) return;
-  if (sending) {
-    MP.toast('等这条回复出来再切会话');
-    return;
-  }
-  threadId = id;
-  renderThreads();
-  await loadMessages();
-}
-
-async function renameThread(t) {
-  const next = await MP.prompt({
-    text: '给这个会话起个名字',
-    value: t.title || '',
-    placeholder: '比如：改配色、加导航',
-  });
-  if (next === null) return;
-  const title = String(next).trim();
-  if (!title) return;
-  try {
-    await MP.api(api('/threads/' + t.id), { method: 'PUT', body: { title } });
-    t.title = title;
-    renderThreads();
-  } catch (e) {
-    MP.toast(e.message || '改名失败');
-  }
-}
-
-async function removeThread(t) {
-  const ok = await MP.ask({
-    text: '删掉会话「' + (t.title || '未命名会话') + '」？里面的对话记录会一起删掉，删了不能恢复。',
-    buttons: [
-      { key: 'cancel', label: '取消' },
-      { key: 'delete', label: '删除', primary: true },
-    ],
-  });
-  if (ok !== 'delete') return;
-
-  try {
-    await MP.api(api('/threads/' + t.id), { method: 'DELETE' });
-    THREADS = THREADS.filter((x) => x.id !== t.id);
-    if (threadId === t.id) threadId = THREADS.length ? THREADS[0].id : 0;
-    if (!THREADS.length) {
-      await loadThreads();   // 删光了就再建一个默认的
-      return;
+      this.initLayout();
+      this.boot();
     }
-    renderThreads();
-    await loadMessages();
-  } catch (e) {
-    MP.toast(e.message || '删除失败');
-  }
-}
 
-document.getElementById('newThread').addEventListener('click', async () => {
-  if (sending) {
-    MP.toast('等这条回复出来再开新对话');
-    return;
-  }
-  try {
-    const created = await MP.api(api('/threads'), { method: 'POST', body: {} });
-    THREADS.unshift(created.thread);
-    threadId = created.thread.id;
-    renderThreads();
-    await loadMessages();
-    input.focus();
-  } catch (e) {
-    MP.toast(e.message || '建会话失败');
-  }
-});
-
-/* ---------------------------------------------------------------- 消息 */
-
-async function loadMessages() {
-  if (!threadId) {
-    MP.renderMessages(msgs, [], '还没有会话，点左上角「新对话」开始。');
-    return;
-  }
-  try {
-    const data = await MP.api(api('/threads/' + threadId + '/messages'));
-    // 第四个参数是这一会话的历史任务：用来重建「执行过程」面板。
-    // 不传的话刷新后只剩气泡，思考和工具调用过程全丢（用户报的问题）。
-    MP.renderMessages(msgs, data.messages || [], '有什么想改的，直接说。', data.tasks || []);
-  } catch {
-    MP.renderMessages(msgs, [], '对话记录加载失败，可以继续发消息。');
-  }
-}
-
-// 当前这轮 agent 的取消句柄。
-// 必须放在模块作用域：点击处理器和 Esc 监听都在 sendMessage 外面，
-// 早先把它写在函数里，外面读不到直接抛 ReferenceError，点发送毫无反应。
-let activeCancel = null;
-
-/**
- * 发一条消息。
- * @param {string|null} text  文字；null 表示取输入框里的内容
- * @param {number[]} [extraAttachIds] 额外的附件 id（/new 带过来的图，
- *        已经在建草稿时传好了，这里直接复用，不再上传一遍）
- */
-async function sendMessage(text, extraAttachIds) {
-  if (sending) return;
-  const content = String(text == null ? input.value : text).trim();
-  // 只有图没有文字也算合法：「照这个图改」经常懒得打字
-  const readyImages = PENDING_IMAGES.filter((img) => img.id);
-  const preset = Array.isArray(extraAttachIds) ? extraAttachIds : [];
-  if (!content && !readyImages.length && !preset.length) return;
-  if (!threadId) {
-    MP.toast('先建一个会话');
-    return;
-  }
-  // 还有图在上传：等它传完，不然会发出一条「少一张图」的消息
-  if (PENDING_IMAGES.some((img) => img.uploading)) {
-    MP.toast('图片还在上传，稍等一下');
-    return;
-  }
-
-  sending = true;
-  send.disabled = true;
-  if (text == null) input.value = '';
-  MP.autoGrow(input)();
-
-  // 发送前把图片 id 抓下来：发完要清空待发送区
-  const attachIds = [...preset, ...readyImages.map((img) => img.id)];
-
-  // 跑的过程中发送按钮变成「停止」：同一个按钮两种状态，
-  // 用户不用去找另一个停的地方（这也是 ChatGPT / Cursor 的做法）
-  const enterRunning = () => {
-    send.disabled = false;
-    send.classList.add('stopping');
-    send.textContent = '■';
-    send.title = '停止生成（Esc）';
-  };
-  const exitRunning = () => {
-    send.classList.remove('stopping');
-    send.textContent = '↑';
-    send.title = '发送（Enter）';
-    send.disabled = false;
-    activeCancel = null;
-  };
-
-  try {
-    await MP.pushMessage({
-      list: msgs,
-      username: USERNAME,
-      name: NAME,
-      content,
-      threadId,
-      attachIds,
-      // 任务开跑：按钮切成停止态；模型框同步成实际用的那个
-      //（服务端可能因为原模型连不上而降级到别的，这里要跟上）
-      onStarted: (data, ctl) => {
-        activeCancel = ctl;
-        enterRunning();
-        // 消息已经发出去了：立刻清空待发送区。
-        // 不能等整轮跑完再清 —— 生成要几十秒，图一直挂在那儿会让人以为没发出去。
-        clearImages();
-        if (data.model && data.model.id) {
-          modelPickLabel.textContent = data.model.label || data.model.id;
-        }
-        // 服务端说这个模型看不了图：提醒一句，但不要拦（用户可能就是想试试）。
-        // 现在 8 个模型都能看图，这段是给以后新增的模型兜底。
-        if (attachIds.length && data.vision === false) {
-          MP.toast('当前模型看不了图片，换一个能看图的模型');
-        }
-      },
-      onReply: () => {
-        // 第一条消息自动给会话起名，列表里不再全是「新对话」。
-        // 注意字段来源有两处：接口列表是 msg_count（下划线），新建返回的是 msgCount，
-        // 两个都要认，否则自动改名永远不触发。
-        const t = THREADS.find((x) => x.id === threadId);
-        const count = t ? Number(t.msg_count ?? t.msgCount ?? 0) : 0;
-        if (t && (!t.title || t.title === '新对话') && count === 0) {
-          // 只有图没文字时，用「[图片]」当标题，别留空
-          const title = content.slice(0, 20) || (attachIds.length ? '[图片]' : '');
-          if (title) {
-            MP.api(api('/threads/' + threadId), { method: 'PUT', body: { title } })
-              .then(() => {
-                t.title = title;
-                t.msg_count = 2;
-                renderThreads();
-              })
-              .catch(() => {});
-          }
-        }
-        // agent 改了文件，预览要跟着刷新
-        reload();
-        loadFiles();
-      },
-    });
-  } catch (e) {
-    MP.toast(e.message || '发送失败');
-  } finally {
-    sending = false;
-    exitRunning();
-    input.focus();
-  }
-}
-
-// 发送键兼任停止键
-send.addEventListener('click', () => {
-  if (activeCancel) { activeCancel.cancel(); return; }
-  sendMessage(null);
-});
-
-// Esc 也能停：手在键盘上时不用去够按钮
-document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && activeCancel) {
-    e.preventDefault();
-    activeCancel.cancel();
-  }
-});
-input.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
-    e.preventDefault();
-    sendMessage(null);
-  }
-});
-/* ---------------------------------------------------------------- 图片附件 */
-
-// 待发送的图片。{ id, mime, size, url, originalBytes, compressed }
-// id 是服务端返回的附件 id，url 是本地 blob 预览（发送成功后释放）
-let PENDING_IMAGES = [];
-
-// 准入上限：与 lib/config.js 的 ATTACH_MAX_BYTES / ATTACH_MAX_PER_MESSAGE 对齐。
-// 20 MB 能覆盖手机原图和 4K 截图；超过基本是误传。
-const MAX_IMAGES = 6;
-const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
-// 只收这三种。GIF 故意不支持：canvas 会把它变成静态第一帧，
-// 与其让用户发出去发现不动了，不如在入口就说清楚。
-const OK_IMAGE_TYPES = /^image\/(png|jpeg|webp)$/;
-
-/** 刷新图片条：有条就显示、把对话区往上顶；没有就收起。 */
-function renderAttachBar() {
-  attachList.textContent = '';
-  const n = PENDING_IMAGES.length;
-  if (!n) {
-    attachBar.hidden = true;
-    attachHint.textContent = '';
-    return;
-  }
-  attachBar.hidden = false;
-
-  PENDING_IMAGES.forEach((img, i) => {
-    const box = document.createElement('div');
-    box.className = 'wsAttach';
-    // 悬停提示压缩前后的对比，用户能知道「我传的 18MB 变成 300KB 了」。
-    // 压缩这件事只在 tooltip 里说，**不在图上贴角标** ——
-    // 那个「压」字会挡住缩略图内容，而用户此刻关心的是「我选对图了吗」。
-    box.title = img.compressed
-      ? `${MP.formatBytes(img.originalBytes)} → ${MP.formatBytes(img.size)}（已自动压缩）`
-      : `${img.mime} · ${MP.formatBytes(img.size)}`;
-
-    const el = document.createElement('img');
-    el.src = img.url;
-    el.alt = '待发送图片';
-    // 点缩略图看大图：和在对话栏里点已发出的图是同一个浮层（MP.viewImage）
-    el.addEventListener('click', () => MP.viewImage(img.url));
-    box.appendChild(el);
-
-    const del = document.createElement('button');
-    del.type = 'button';
-    del.className = 'wsAttachDel';
-    del.textContent = '×';
-    del.title = '移除这张图';
-    del.addEventListener('click', (e) => {
-      // 别让删除按钮的点击冒泡到缩略图，否则点「×」还会弹一次大图
-      e.stopPropagation();
-      removeImage(i);
-    });
-    box.appendChild(del);
-
-    attachList.appendChild(box);
-  });
-
-  // 模型看不了图时提前提醒（当前 8 个模型都能看，这段是给以后新增的模型兜底）
-  const m = MODELS.find((x) => x.id === currentModelId());
-  if (m && !m.supportsVision) {
-    attachHint.textContent = `${m.label} 看不了图片，换一个能看图的模型`;
-    attachHint.classList.add('warn');
-  } else {
-    // 只显示张数。体积和「压缩省了多少」不显示 ——
-    // 那是技术细节，且悬停在缩略图上就能看到具体数字（title 里有）。
-    attachHint.textContent = `${n}/${MAX_IMAGES} 张`;
-    attachHint.classList.remove('warn');
-  }
-}
-
-function formatSize(n) {
-  return MP.formatBytes(n);
-}
-
-function removeImage(index) {
-  const [gone] = PENDING_IMAGES.splice(index, 1);
-  if (gone && gone.url) URL.revokeObjectURL(gone.url);
-  renderAttachBar();
-}
-
-function clearImages() {
-  PENDING_IMAGES.forEach((img) => { if (img.url) URL.revokeObjectURL(img.url); });
-  PENDING_IMAGES = [];
-  renderAttachBar();
-}
-
-/**
- * 加一张图：先归一化（浏览器里压缩）→ 本地预览 → 传到服务端拿 id。
- *
- * 顺序很重要：**先压缩再上传**。原图 20 MB 直接传上去，服务端要完整收下
- * 20 MB 才能判断，白费流量；压到 300 KB 再传，快 10 倍还不占库。
- */
-async function addImage(file) {
-  if (!file) return;
-  if (PENDING_IMAGES.length >= MAX_IMAGES) {
-    MP.toast(`最多 ${MAX_IMAGES} 张图`);
-    return;
-  }
-  if (!OK_IMAGE_TYPES.test(file.type)) {
-    MP.toast('只支持 PNG / JPEG / WEBP（不支持 GIF）');
-    return;
-  }
-  if (file.size > MAX_IMAGE_BYTES) {
-    MP.toast(`图片太大，单张上限 ${MAX_IMAGE_BYTES / 1024 / 1024} MB`);
-    return;
-  }
-  if (!threadId) {
-    MP.toast('先建一个会话');
-    return;
-  }
-
-  // 先占位：用户在压缩期间也能看到「正在处理」的格子
-  const entry = {
-    id: null,
-    mime: file.type,
-    size: file.size,
-    originalBytes: file.size,
-    compressed: false,
-    url: null,
-    uploading: true,
-  };
-  PENDING_IMAGES.push(entry);
-  renderAttachBar();
-
-  try {
-    // ① 归一化：长边 2048、JPEG 0.9，超过 1 MB 再按阶梯压
-    const norm = await MP.normalizeImage(file);
-    entry.originalBytes = norm.originalBytes;
-    entry.size = norm.bytes;
-    entry.compressed = norm.changed;
-    entry.mime = norm.changed ? 'image/jpeg' : file.type;
-    entry.url = URL.createObjectURL(norm.blob);
-    renderAttachBar();
-
-    // ② 上传压缩后的那份
-    const buf = await norm.blob.arrayBuffer();
-    const type = norm.changed ? 'image/jpeg' : file.type;
-    const res = await fetch(api('/attachments?threadId=' + threadId), {
-      method: 'POST',
-      headers: { 'content-type': type },
-      body: buf,
-      credentials: 'same-origin',
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data.ok) throw new Error(data.message || '上传失败');
-    entry.id = data.attachment.id;
-    entry.mime = data.attachment.mime;
-    entry.size = data.attachment.size;
-    entry.deduped = Boolean(data.attachment.deduped);
-    entry.uploading = false;
-    renderAttachBar();
-  } catch (e) {
-    const i = PENDING_IMAGES.indexOf(entry);
-    if (i >= 0) removeImage(i);
-    MP.toast(e.message || '图片上传失败');
-  }
-}
-
-/** 从剪贴板 / 拖拽里的 File 列表批量加图。 */
-function addImageFiles(files) {
-  const list = [...(files || [])].filter((f) => f && /^image\//.test(f.type));
-  if (!list.length) return false;
-  list.slice(0, MAX_IMAGES - PENDING_IMAGES.length).forEach((f) => addImage(f));
-  return true;
-}
-
-// ＋ 按钮：打开系统文件选择
-plus.addEventListener('click', () => filePick.click());
-filePick.addEventListener('change', () => {
-  addImageFiles(filePick.files);
-  filePick.value = '';   // 清空，同一张图能再选一次
-});
-
-// 直接粘贴：Ctrl+V 把截图贴进对话栏
-input.addEventListener('paste', (e) => {
-  const items = e.clipboardData?.items;
-  if (!items) return;
-  const files = [];
-  for (const item of items) {
-    if (item.kind === 'file' && /^image\//.test(item.type)) {
-      const f = item.getAsFile();
-      if (f) files.push(f);
+    /** 当前站点上下文下的 API 地址。 */
+    api(tail) {
+      return MP.siteApiOf(this.USERNAME, this.NAME, tail);
     }
-  }
-  if (files.length) {
-    e.preventDefault();    // 别把剪贴板里的二进制当文本塞进输入框
-    addImageFiles(files);
-  }
-});
 
-// 拖拽进来也能加
-const composer = input.closest('.wsComposer');
-composer.addEventListener('dragover', (e) => {
-  if (![...(e.dataTransfer?.types || [])].includes('Files')) return;
-  e.preventDefault();
-  composer.classList.add('dragOver');
-});
-composer.addEventListener('dragleave', (e) => {
-  if (e.relatedTarget && composer.contains(e.relatedTarget)) return;
-  composer.classList.remove('dragOver');
-});
-composer.addEventListener('drop', (e) => {
-  composer.classList.remove('dragOver');
-  if (!e.dataTransfer?.files?.length) return;
-  e.preventDefault();
-  addImageFiles(e.dataTransfer.files);
-});
-
-/* ---------------------------------------------------------------- tab 切换 */
-
-document.querySelectorAll('.wsTab').forEach((tab) => {
-  tab.addEventListener('click', () => {
-    document.querySelectorAll('.wsTab').forEach((t) => t.classList.toggle('on', t === tab));
-    const isCode = tab.dataset.tab === 'code';
-    document.getElementById('viewPreview').hidden = isCode;
-    document.getElementById('viewCode').hidden = !isCode;
-    if (isCode) loadFiles();
-  });
-});
-
-document.getElementById('reload').addEventListener('click', () => {
-  // 刷新就是回到当前版本（正在看旧版本时，刷新不该还停在旧版本）
-  if (previewSeq) {
-    previewVersion(0);
-  } else {
-    reload();
-  }
-  if (!document.getElementById('viewCode').hidden) loadFile(currentPath);
-});
-
-/* ---------------------------------------------------------------- 文件列表 */
-
-async function loadFiles() {
-  try {
-    const data = await MP.api(api('/files'));
-    FILES = data.files || [];
-    fileList.textContent = '';
-    if (!FILES.length) {
-      const tip = document.createElement('div');
-      tip.className = 'wsFilesEmpty';
-      tip.textContent = '这个草稿还没有文件';
-      fileList.appendChild(tip);
-      return;
-    }
-    FILES.forEach((f) => fileList.appendChild(fileRow(f)));
-    // 默认打开入口页
-    if (!currentPath) {
-      const entry = FILES.find((f) => f.path === 'index.html') || FILES[0];
-      if (entry) loadFile(entry.path);
-    }
-  } catch (e) {
-    fileList.textContent = '';
-    const tip = document.createElement('div');
-    tip.className = 'wsFilesEmpty';
-    tip.textContent = e.message || '文件列表加载失败';
-    fileList.appendChild(tip);
-  }
-}
-
-function fileRow(f) {
-  const el = document.createElement('button');
-  el.type = 'button';
-  el.className = 'wsFile' + (f.path === currentPath ? ' on' : '');
-  el.dataset.path = f.path;
-  el.innerHTML = '<span class="wsFileName"></span><span class="wsFileSize"></span>';
-  el.querySelector('.wsFileName').textContent = f.path;
-  el.querySelector('.wsFileSize').textContent = fmtSize(f.size);
-  el.addEventListener('click', () => loadFile(f.path));
-  return el;
-}
-
-function fmtSize(n) {
-  if (n < 1024) return n + ' B';
-  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
-  return (n / 1024 / 1024).toFixed(1) + ' MB';
-}
-
-function markFileRow(path) {
-  fileList.querySelectorAll('.wsFile').forEach((el) => {
-    el.classList.toggle('on', el.dataset.path === path);
-  });
-}
-
-/* ---------------------------------------------------------------- 编辑器 */
-
-/** 行号栏跟着内容重画（行数与 textarea 的行数一致）。 */
-function drawGutter() {
-  const lines = code.value.split('\n').length;
-  const parts = [];
-  for (let i = 1; i <= lines; i += 1) parts.push(i);
-  gutter.textContent = parts.join('\n');
-  gutter.scrollTop = code.scrollTop;
-}
-
-function setDirty(v) {
-  dirty = v;
-  editState.textContent = v ? '未保存' : '';
-  editState.classList.toggle('warn', v);
-  saveFile.disabled = !v;
-}
-
-async function loadFile(path) {
-  if (!path) return;
-  if (dirty) {
-    const ok = await MP.ask({
-      text: '当前文件还没保存，切换后会丢掉改动。',
-      buttons: [
-        { key: 'drop', label: '丢弃改动', primary: true },
-        { key: 'stay', label: '留在这里' },
-      ],
-    });
-    if (ok !== 'drop') return;
-  }
-  currentPath = path;
-  markFileRow(path);
-  editPath.textContent = path;
-
-  try {
-    const data = await MP.api(api('/files/content?path=' + encodeURIComponent(path)));
-    if (data.binary) {
-      codeWrap.hidden = true;
-      editEmpty.hidden = false;
-      editEmpty.textContent = '这是二进制文件，不能在线编辑';
-      savedText = '';
-      setDirty(false);
-      return;
-    }
-    savedText = data.content;
-    code.value = data.content;
-    codeWrap.hidden = false;
-    editEmpty.hidden = true;
-    setDirty(false);
-    drawGutter();
-  } catch (e) {
-    codeWrap.hidden = true;
-    editEmpty.hidden = false;
-    editEmpty.textContent = e.message || '读取失败';
-  }
-}
-
-code.addEventListener('input', () => {
-  setDirty(code.value !== savedText);
-  drawGutter();
-});
-code.addEventListener('scroll', () => { gutter.scrollTop = code.scrollTop; });
-code.addEventListener('keydown', (e) => {
-  // Tab 插入两个空格，别把焦点跳走
-  if (e.key === 'Tab') {
-    e.preventDefault();
-    const s = code.selectionStart;
-    const t = code.selectionEnd;
-    code.value = code.value.slice(0, s) + '  ' + code.value.slice(t);
-    code.selectionStart = code.selectionEnd = s + 2;
-    setDirty(code.value !== savedText);
-    drawGutter();
-  }
-  if ((e.ctrlKey || e.metaKey) && e.key === 's') {
-    e.preventDefault();
-    saveCurrent();
-  }
-});
-
-async function saveCurrent() {
-  if (!currentPath || !dirty) return;
-  saveFile.disabled = true;
-  saveFile.textContent = '保存中…';
-  try {
-    // 文件接口按原始字节存，这里直接传文本
-    await fetch(api('/files?path=' + encodeURIComponent(currentPath)), {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain; charset=utf-8' },
-      body: code.value,
-    }).then(async (res) => {
-      if (!res.ok) {
-        const data = await res.json().catch(() => null);
-        throw new Error((data && data.message) || '保存失败');
-      }
-    });
-    savedText = code.value;
-    setDirty(false);
-    MP.toast('已保存');
-    reload();
-  } catch (e) {
-    MP.toast(e.message || '保存失败');
-    saveFile.disabled = !dirty;
-  } finally {
-    saveFile.textContent = '保存';
-  }
-}
-
-saveFile.addEventListener('click', saveCurrent);
-
-// 有未保存改动时离开页面先拦一下
-window.addEventListener('beforeunload', (e) => {
-  if (!dirty) return;
-  e.preventDefault();
-  e.returnValue = '';
-});
-
-/* ---------------------------------------------------------------- 版本与预览 */
-
-// 当前在预览哪一版：0 表示「最新状态」（就是 site_current 指向的那版）
-let previewSeq = 0;
-// 最近一次拉到的版本数据
-let VERSIONS = { current: { seq: 0, dirty: 0 }, versions: [] };
-
-/**
- * 预览某一版：把右侧 iframe 切到 /@<seq>/ 地址。
- * seq=0 表示回到「当前版本」。
- */
-function previewVersion(seq) {
-  previewSeq = seq || 0;
-  const base = MP.draftUrl(USERNAME, NAME);
-  frame.src = previewSeq
-    ? `${base}@${previewSeq}/?t=${Date.now()}`
-    : `${base}?t=${Date.now()}`;
-  syncPreviewBadge();
-}
-
-/** 预览区的角标：预览的是旧版本时明确标出来，别让人以为改坏了。 */
-function syncPreviewBadge() {
-  const badge = document.getElementById('previewBadge');
-  if (!badge) return;
-  if (previewSeq) {
-    const v = VERSIONS.versions.find((x) => x.seq === previewSeq);
-    badge.hidden = false;
-    badge.textContent = `预览 #${previewSeq}${v ? ' · ' + v.label : ''}`;
-    badge.title = '你现在看的是历史版本，文件没有被改动。点回「当前版本」恢复实时预览。';
-  } else {
-    badge.hidden = true;
-  }
-}
-
-/* ---------------------------------------------------------------- 历史（版本列表） */
-
-async function openHistory() {
-  try {
-    const data = await MP.api(api('/versions'));
-    VERSIONS = {
-      current: data.current || { seq: 0, dirty: 0 },
-      versions: data.versions || [],
-    };
-  } catch (e) {
-    MP.alert(e.message || '读不到版本记录');
-    return;
-  }
-
-  const mask = document.createElement('div');
-  mask.className = 'modal-mask';
-  const card = document.createElement('div');
-  card.className = 'modal historyModal';
-  card.innerHTML = ''
-    + '<button type="button" class="modal-x" aria-label="关闭">×</button>'
-    + '<h2 class="modal-title">改动历史</h2>'
-    + '<p class="hint histHint">每次改动存一个带编号的版本。点一行可以在右侧预览那一版，'
-    +   '文件不会被改动；确认要退回去再点「恢复到此版本」。</p>'
-    + '<div class="histCurrent"></div>'
-    + '<div class="historyList"></div>';
-
-  const list = card.querySelector('.historyList');
-  const curBox = card.querySelector('.histCurrent');
-
-  /** 顶部「当前版本」栏 + 列表，一起重画（切预览时两者都要变）。 */
-  function render() {
-    curBox.textContent = '';
-    list.textContent = '';
-
-    const cur = VERSIONS.current;
-    const shown = previewSeq || cur.seq;
-    const row = VERSIONS.versions.find((v) => v.seq === shown);
-
-    // ---- 当前版本栏 ----
-    const label = document.createElement('div');
-    label.className = 'histCurLabel';
-    label.textContent = previewSeq ? '正在预览' : '当前版本';
-    curBox.appendChild(label);
-
-    const main = document.createElement('div');
-    main.className = 'histCurMain';
-
-    if (!cur.seq && !VERSIONS.versions.length) {
-      const none = document.createElement('b');
-      none.textContent = '还没有任何版本';
-      main.appendChild(none);
-      const tip = document.createElement('span');
-      tip.className = 'muted';
-      tip.textContent = '让 agent 改一次，或手动保存一次，就会生成 #1';
-      main.appendChild(tip);
-    } else {
-      const num = document.createElement('b');
-      num.className = 'histCurNum';
-      num.textContent = shown ? '#' + shown : '无';
-      main.appendChild(num);
-
-      if (row) {
-        const txt = document.createElement('span');
-        txt.className = 'histCurText';
-        txt.textContent = row.label || '改动';
-        main.appendChild(txt);
-
-        const when = document.createElement('span');
-        when.className = 'muted';
-        when.textContent = fmtTime(row.createdAt) + ' · ' + fmtSize(row.size);
-        main.appendChild(when);
-      }
-
-      // 文件已不等于任何版本（手动改过 / 版本超限没存成）
-      if (!previewSeq && cur.dirty) {
-        const dirty = document.createElement('i');
-        dirty.className = 'histDirty';
-        dirty.textContent = '已修改';
-        dirty.title = '当前文件和这个版本已经不一致了（手动编辑过，或上次改动没能存成版本）';
-        main.appendChild(dirty);
+    onGlobalKeydown(e) {
+      // Ctrl+B / Cmd+B：和大多数编辑器一致
+      if ((e.ctrlKey || e.metaKey) && (e.key === 'b' || e.key === 'B')) {
+        e.preventDefault();
+        this.setSideHidden(!this.layout.sideHidden);
       }
     }
-    curBox.appendChild(main);
 
-    // 预览旧版本时给一个回到当前的操作
-    if (previewSeq) {
-      const back = document.createElement('button');
-      back.type = 'button';
-      back.className = 'tiny ghost histBack';
-      back.textContent = '回到当前版本';
-      back.addEventListener('click', () => {
-        previewVersion(0);
-        render();
+    fmtSize(n) {
+      if (n < 1024) return n + ' B';
+      if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+      return (n / 1024 / 1024).toFixed(1) + ' MB';
+    }
+
+    readLayout() {
+      try {
+        const raw = JSON.parse(localStorage.getItem(this.LAYOUT_KEY) || '{}');
+        const pick = (v, def, min) => (Number.isFinite(v) ? Math.max(min, Math.round(v)) : def);
+        return {
+          side: pick(raw.side, this.LAYOUT_DEFAULT.side, this.SIDE_MIN),
+          chat: pick(raw.chat, this.LAYOUT_DEFAULT.chat, this.CHAT_MIN),
+          sideHidden: Boolean(raw.sideHidden),
+        };
+      } catch {
+        return { ...this.LAYOUT_DEFAULT };
+      }
+    }
+
+    saveLayout() {
+      try { localStorage.setItem(this.LAYOUT_KEY, JSON.stringify(this.layout)); } catch { /* 无痕模式等 */ }
+    }
+
+    /** 把当前 layout 应用到 DOM 上。折叠时侧栏宽度归零、拖条一起藏起来。 */
+    applyLayout() {
+      document.querySelector('.wsMain').classList.toggle('sideHidden', this.layout.sideHidden);
+      this.wsSide.style.width = this.layout.sideHidden ? '0px' : this.layout.side + 'px';
+      this.wsChat.style.width = this.layout.chat + 'px';
+      this.gripSide.hidden = this.layout.sideHidden;
+      this.syncToggle();
+    }
+
+    syncToggle() {
+      this.sideToggle.classList.toggle('collapsed', this.layout.sideHidden);
+      const label = this.layout.sideHidden ? '展开会话栏 Ctrl+B' : '收起会话栏 Ctrl+B';
+      this.sideToggle.title = label;
+      this.sideToggle.setAttribute('aria-label', label);
+    }
+
+    setSideHidden(hidden) {
+      this.layout.sideHidden = hidden;
+      this.applyLayout();
+      this.saveLayout();
+    }
+
+    /**
+     * 给一根拖条装上左右拖动。
+     * @param {HTMLElement} grip 拖条
+     * @param {HTMLElement} target 要改宽度的栏
+     * @param {'side'|'chat'} key layout 里对应的字段
+     * @param {number} min 这栏的最小宽度
+     * @param {(delta:number)=>number} maxOf 这栏最多能拉多宽（要扣掉旁边几栏）
+     */
+    bindGrip(grip, target, key, min, maxOf) {
+      const state = {
+        grip,
+        target,
+        key,
+        min,
+        maxOf,
+        dragging: false,
+        startX: 0,
+        startW: 0,
+      };
+      this.gripStates.push(state);
+
+      grip.addEventListener('mousedown', (e) => this.onGripDown(state, e));
+      grip.addEventListener('touchstart', (e) => this.onGripDown(state, e), { passive: false });
+      document.addEventListener('mousemove', (e) => this.onGripMove(state, e));
+      document.addEventListener('touchmove', (e) => this.onGripMove(state, e), { passive: false });
+      document.addEventListener('mouseup', () => this.onGripUp(state));
+      document.addEventListener('touchend', () => this.onGripUp(state));
+
+      // 双击恢复默认宽度
+      grip.addEventListener('dblclick', () => {
+        this.layout[state.key] = this.LAYOUT_DEFAULT[state.key];
+        this.applyLayout();
+        this.saveLayout();
       });
-      curBox.appendChild(back);
     }
 
-    // ---- 版本列表 ----
-    if (!VERSIONS.versions.length) {
-      const empty = document.createElement('div');
-      empty.className = 'historyEmpty';
-      empty.textContent = '还没有改动记录。';
-      list.appendChild(empty);
-      return;
+    onGripMove(state, e) {
+      if (!state.dragging) return;
+      const x = e.touches ? e.touches[0].clientX : e.clientX;
+      const next = Math.min(Math.max(state.startW + (x - state.startX), state.min), state.maxOf(x));
+      state.target.style.width = next + 'px';
+      this.layout[state.key] = Math.round(next);
+      // 拖动过程中实时重算预览缩放
+      this.frame.classList.add('resizing');
     }
 
-    VERSIONS.versions.forEach((v) => list.appendChild(versionRow(v, render)));
+    onGripUp(state) {
+      if (!state.dragging) return;
+      state.dragging = false;
+      state.grip.classList.remove('on');
+      document.body.classList.remove('dragging');
+      this.frame.classList.remove('resizing');
+      this.saveLayout();
+    }
+
+    onGripDown(state, e) {
+      if (e.button !== undefined && e.button !== 0) return;
+      state.dragging = true;
+      state.startX = e.touches ? e.touches[0].clientX : e.clientX;
+      state.startW = state.target.getBoundingClientRect().width;
+      state.grip.classList.add('on');
+      document.body.classList.add('dragging');
+      e.preventDefault();
+    }
+
+    initLayout() {
+      this.layout = this.readLayout();
+      this.applyLayout();
+
+      this.bindGrip(this.gripSide, this.wsSide, 'side', this.SIDE_MIN, () => {
+        // 会话栏最多拉到「整个主区减去对话栏最小值、预览最小值、两根拖条」
+        const total = document.querySelector('.wsMain').getBoundingClientRect().width;
+        return Math.max(this.SIDE_MIN, total - this.layout.chat - this.PANE_MIN - 12);
+      });
+
+      this.bindGrip(this.gripChat, this.wsChat, 'chat', this.CHAT_MIN, () => {
+        const total = document.querySelector('.wsMain').getBoundingClientRect().width;
+        const sideW = this.layout.sideHidden ? 0 : this.layout.side;
+        return Math.max(this.CHAT_MIN, total - sideW - this.PANE_MIN - 12);
+      });
+
+      // 窗口变小有可能把预览挤到看不见：收一下对话栏，别去动用户主动调的会话栏
+      window.addEventListener('resize', () => {
+        const total = document.querySelector('.wsMain').getBoundingClientRect().width;
+        const sideW = this.layout.sideHidden ? 0 : this.layout.side;
+        const avail = total - sideW - this.PANE_MIN - 12;
+        if (this.layout.chat > avail && avail >= this.CHAT_MIN) {
+          this.layout.chat = Math.round(avail);
+          this.applyLayout();
+        }
+      });
+    }
+
+    bindPageEvents() {
+      document.querySelectorAll('.wsTab').forEach((tab) => {
+        tab.addEventListener('click', () => this.switchTab(tab));
+      });
+
+      document.getElementById('reload').addEventListener('click', () => this.onReloadClick());
+      document.getElementById('exportBtn').addEventListener('click', () => this.onExportClick());
+      document.getElementById('publish').addEventListener('click', () => this.onPublishClick());
+      document.getElementById('openDraft').addEventListener('click', () => this.onOpenDraftClick());
+    }
+
+    switchTab(tab) {
+      document.querySelectorAll('.wsTab').forEach((t) => t.classList.toggle('on', t === tab));
+      const isCode = tab.dataset.tab === 'code';
+      document.getElementById('viewPreview').hidden = isCode;
+      document.getElementById('viewCode').hidden = !isCode;
+      if (isCode) this.editor.loadFiles();
+    }
+
+    onReloadClick() {
+      // 刷新就是回到当前版本（正在看旧版本时，刷新不该还停在旧版本）
+      if (this.preview.previewSeq) {
+        this.preview.previewVersion(0);
+      } else {
+        this.preview.reload();
+      }
+      if (!document.getElementById('viewCode').hidden) this.editor.loadFile(this.editor.currentPath);
+    }
+
+    onExportClick() {
+      if (this.editor.dirty) {
+        MP.alert('先把代码保存了再导出');
+        return;
+      }
+      // 走浏览器原生下载：后端已经设了 Content-Disposition: attachment
+      location.href = this.api('/export');
+    }
+
+    onPublishClick() {
+      if (this.editor.dirty) {
+        MP.alert('先把代码保存了再发布');
+        return;
+      }
+      MP.publishDialog({
+        username: this.USERNAME,
+        draft: { name: this.NAME, title: this.SITE.title, description: this.SITE.description, tag: this.SITE.tag },
+        onPublished: () => {
+          this.SITE.status = 'active';
+          document.getElementById('wsBadge').textContent = '已发布';
+        },
+      });
+    }
+
+    onOpenDraftClick() {
+      window.open(MP.draftUrl(this.USERNAME, this.NAME), '_blank', 'noopener');
+    }
+
+    setTitle() {
+      const t = this.SITE.title || this.NAME;
+      document.getElementById('wsTitle').textContent = t;
+      document.title = t + ' · 工作区';
+    }
+
+    /** 草稿打开后先把预览挂上，不等对话记录。 */
+    async boot() {
+      const me = await MP.me();
+      if (!me) {
+        location.href = '/login?next=' + encodeURIComponent('/workspace/' + this.NAME);
+        return;
+      }
+      this.USERNAME = me.username;
+
+      // 用站点详情确认归属与状态（草稿/正式站都能进工作区，草稿才是主场景）
+      try {
+        const data = await MP.api(MP.siteApiOf(this.USERNAME, this.NAME, ''));
+        this.SITE = Object.assign({}, data.site, { name: this.NAME });
+        this.setTitle();
+        document.getElementById('wsBadge').textContent = this.SITE.status === 'draft' ? '草稿' : '已发布';
+      } catch (e) {
+        MP.alert(e.message || '打不开这个站点');
+        location.href = '/sites';
+        return;
+      }
+
+      this.preview.reload();
+      this.editor.loadFiles();
+      await this.conversation.loadThreads();
+      await this.conversation.loadModels();
+
+      // 从 /new 带过来的偏好：把模型和模式套到当前会话上，再补发第一条消息
+      const prefsRaw = sessionStorage.getItem('mp:firstPrefs:' + this.NAME);
+      if (prefsRaw) {
+        sessionStorage.removeItem('mp:firstPrefs:' + this.NAME);
+        try {
+          const prefs = JSON.parse(prefsRaw);
+          const patch = {};
+          if (prefs.model) patch.model = prefs.model;
+          if (prefs.mode) patch.mode = prefs.mode;
+          if (Object.keys(patch).length) {
+            await this.conversation.patchThread(patch);
+            // loadThreads 已经跑过了，本地会话对象要同步一份，否则 UI 还是旧的
+            const t = this.conversation.THREADS.find((x) => x.id === this.conversation.threadId);
+            if (t) Object.assign(t, patch);
+            this.conversation.syncModelLabel();
+            this.conversation.syncChatTitle();
+          }
+        } catch { /* 偏好存坏了就当没有 */ }
+      }
+
+      // 从 /new 带过来的第一条消息：草稿已经建好，这里补发一次
+      const first = sessionStorage.getItem('mp:firstMessage:' + this.NAME);
+      const firstAttach = sessionStorage.getItem('mp:firstAttach:' + this.NAME);
+      if (first !== null || firstAttach) {
+        sessionStorage.removeItem('mp:firstMessage:' + this.NAME);
+        sessionStorage.removeItem('mp:firstAttach:' + this.NAME);
+        let attachIds = [];
+        try { attachIds = firstAttach ? JSON.parse(firstAttach) : []; } catch { attachIds = []; }
+        // 直接把附件 id 交给 sendMessage，不用再走一遍上传
+        this.conversation.sendMessage(first || '', attachIds);
+      }
+    }
   }
 
-  function versionRow(v, rerender) {
-    const row = document.createElement('div');
-    row.className = 'historyRow';
-    if (v.seq === (previewSeq || VERSIONS.current.seq)) row.classList.add('on');
-    if (v.seq === VERSIONS.current.seq) row.classList.add('current');
+  /* ---------------------------------------------------------------- 文件列表与代码编辑器 */
 
-    const info = document.createElement('div');
-    info.className = 'historyInfo';
+  class CodeEditor {
+    constructor(page) {
+      this.page = page;
+      this.FILES = [];
+      this.currentPath = '';
+      this.savedText = '';
+      this.dirty = false;
 
-    const head = document.createElement('div');
-    head.className = 'histRowHead';
+      this.fileList = document.getElementById('fileList');
+      this.code = document.getElementById('code');
+      this.gutter = document.getElementById('gutter');
+      this.editPath = document.getElementById('editPath');
+      this.editState = document.getElementById('editState');
+      this.saveFile = document.getElementById('saveFile');
+      this.codeWrap = document.getElementById('codeWrap');
+      this.editEmpty = document.getElementById('editEmpty');
 
-    const num = document.createElement('b');
-    num.className = 'histNum';
-    num.textContent = '#' + v.seq;
-    head.appendChild(num);
+      this.code.addEventListener('input', () => this.onCodeInput());
+      this.code.addEventListener('scroll', () => this.onCodeScroll());
+      this.code.addEventListener('keydown', (e) => this.onCodeKeydown(e));
+      this.saveFile.addEventListener('click', () => this.saveCurrent());
 
-    const title = document.createElement('span');
-    title.className = 'histRowTitle';
-    title.textContent = v.label || '改动';
-    head.appendChild(title);
-
-    if (v.seq === VERSIONS.current.seq) {
-      const tag = document.createElement('i');
-      tag.className = 'histTag';
-      tag.textContent = '当前';
-      head.appendChild(tag);
+      // 有未保存改动时离开页面先拦一下
+      window.addEventListener('beforeunload', (e) => this.onBeforeUnload(e));
     }
-    info.appendChild(head);
 
-    const meta = document.createElement('span');
-    meta.className = 'muted histMeta';
-    meta.textContent = fmtTime(v.createdAt) + ' · ' + fmtSize(v.size);
-    info.appendChild(meta);
+    async loadFiles() {
+      try {
+        const data = await MP.api(this.page.api('/files'));
+        this.FILES = data.files || [];
+        this.fileList.textContent = '';
+        if (!this.FILES.length) {
+          const tip = document.createElement('div');
+          tip.className = 'wsFilesEmpty';
+          tip.textContent = '这个草稿还没有文件';
+          this.fileList.appendChild(tip);
+          return;
+        }
+        this.FILES.forEach((f) => this.fileList.appendChild(this.fileRow(f)));
+        // 默认打开入口页
+        if (!this.currentPath) {
+          const entry = this.FILES.find((f) => f.path === 'index.html') || this.FILES[0];
+          if (entry) this.loadFile(entry.path);
+        }
+      } catch (e) {
+        this.fileList.textContent = '';
+        const tip = document.createElement('div');
+        tip.className = 'wsFilesEmpty';
+        tip.textContent = e.message || '文件列表加载失败';
+        this.fileList.appendChild(tip);
+      }
+    }
 
-    // 点整行 = 预览，不改文件
-    row.addEventListener('click', () => {
-      previewVersion(v.seq);
-      rerender();
-    });
-    row.appendChild(info);
+    fileRow(f) {
+      const el = document.createElement('button');
+      el.type = 'button';
+      el.className = 'wsFile' + (f.path === this.currentPath ? ' on' : '');
+      el.dataset.path = f.path;
+      el.innerHTML = '<span class="wsFileName"></span><span class="wsFileSize"></span>';
+      el.querySelector('.wsFileName').textContent = f.path;
+      el.querySelector('.wsFileSize').textContent = this.page.fmtSize(f.size);
+      el.addEventListener('click', () => this.loadFile(f.path));
+      return el;
+    }
 
-    // 恢复按钮单独一个，避免误点
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'tiny ghost';
-    btn.textContent = '恢复到此版本';
-    btn.addEventListener('click', (e) => {
+    markFileRow(path) {
+      this.fileList.querySelectorAll('.wsFile').forEach((el) => {
+        el.classList.toggle('on', el.dataset.path === path);
+      });
+    }
+
+    /** 行号栏跟着内容重画（行数与 textarea 的行数一致）。 */
+    drawGutter() {
+      const lines = this.code.value.split('\n').length;
+      const parts = [];
+      for (let i = 1; i <= lines; i += 1) parts.push(i);
+      this.gutter.textContent = parts.join('\n');
+      this.gutter.scrollTop = this.code.scrollTop;
+    }
+
+    setDirty(v) {
+      this.dirty = v;
+      this.editState.textContent = v ? '未保存' : '';
+      this.editState.classList.toggle('warn', v);
+      this.saveFile.disabled = !v;
+    }
+
+    async loadFile(path) {
+      if (!path) return;
+      if (this.dirty) {
+        const ok = await MP.ask({
+          text: '当前文件还没保存，切换后会丢掉改动。',
+          buttons: [
+            { key: 'drop', label: '丢弃改动', primary: true },
+            { key: 'stay', label: '留在这里' },
+          ],
+        });
+        if (ok !== 'drop') return;
+      }
+      this.currentPath = path;
+      this.markFileRow(path);
+      this.editPath.textContent = path;
+
+      try {
+        const data = await MP.api(this.page.api('/files/content?path=' + encodeURIComponent(path)));
+        if (data.binary) {
+          this.codeWrap.hidden = true;
+          this.editEmpty.hidden = false;
+          this.editEmpty.textContent = '这是二进制文件，不能在线编辑';
+          this.savedText = '';
+          this.setDirty(false);
+          return;
+        }
+        this.savedText = data.content;
+        this.code.value = data.content;
+        this.codeWrap.hidden = false;
+        this.editEmpty.hidden = true;
+        this.setDirty(false);
+        this.drawGutter();
+      } catch (e) {
+        this.codeWrap.hidden = true;
+        this.editEmpty.hidden = false;
+        this.editEmpty.textContent = e.message || '读取失败';
+      }
+    }
+
+    onCodeInput() {
+      this.setDirty(this.code.value !== this.savedText);
+      this.drawGutter();
+    }
+
+    onCodeScroll() {
+      this.gutter.scrollTop = this.code.scrollTop;
+    }
+
+    onCodeKeydown(e) {
+      // Tab 插入两个空格，别把焦点跳走
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        const s = this.code.selectionStart;
+        const t = this.code.selectionEnd;
+        this.code.value = this.code.value.slice(0, s) + '  ' + this.code.value.slice(t);
+        this.code.selectionStart = this.code.selectionEnd = s + 2;
+        this.setDirty(this.code.value !== this.savedText);
+        this.drawGutter();
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key === 's') {
+        e.preventDefault();
+        this.saveCurrent();
+      }
+    }
+
+    async saveCurrent() {
+      if (!this.currentPath || !this.dirty) return;
+      this.saveFile.disabled = true;
+      this.saveFile.textContent = '保存中…';
+      try {
+        // 文件接口按原始字节存，这里直接传文本
+        await fetch(this.page.api('/files?path=' + encodeURIComponent(this.currentPath)), {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+          body: this.code.value,
+        }).then(async (res) => {
+          if (!res.ok) {
+            const data = await res.json().catch(() => null);
+            throw new Error((data && data.message) || '保存失败');
+          }
+        });
+        this.savedText = this.code.value;
+        this.setDirty(false);
+        MP.toast('已保存');
+        this.page.preview.reload();
+      } catch (e) {
+        MP.toast(e.message || '保存失败');
+        this.saveFile.disabled = !this.dirty;
+      } finally {
+        this.saveFile.textContent = '保存';
+      }
+    }
+
+    onBeforeUnload(e) {
+      if (!this.dirty) return;
+      e.preventDefault();
+      e.returnValue = '';
+    }
+  }
+
+  /* ---------------------------------------------------------------- 版本与预览 */
+
+  class PreviewController {
+    constructor(page) {
+      this.page = page;
+      // 当前在预览哪一版：0 表示「最新状态」（就是 site_current 指向的那版）
+      this.previewSeq = 0;
+      // 最近一次拉到的版本数据
+      this.VERSIONS = { current: { seq: 0, dirty: 0 }, versions: [] };
+      // 当前打开的历史面板（mask/card/list/curBox）
+      this.history = null;
+
+      this.frame = page.frame;
+      document.getElementById('historyBtn').addEventListener('click', () => this.openHistory());
+    }
+
+    reload() {
+      this.frame.src = MP.draftUrl(this.page.USERNAME, this.page.NAME) + '?t=' + Date.now();
+    }
+
+    /**
+     * 预览某一版：把右侧 iframe 切到 /@<seq>/ 地址。
+     * seq=0 表示回到「当前版本」。
+     */
+    previewVersion(seq) {
+      this.previewSeq = seq || 0;
+      const base = MP.draftUrl(this.page.USERNAME, this.page.NAME);
+      this.frame.src = this.previewSeq
+        ? `${base}@${this.previewSeq}/?t=${Date.now()}`
+        : `${base}?t=${Date.now()}`;
+      this.syncPreviewBadge();
+    }
+
+    /** 预览区的角标：预览的是旧版本时明确标出来，别让人以为改坏了。 */
+    syncPreviewBadge() {
+      const badge = document.getElementById('previewBadge');
+      if (!badge) return;
+      if (this.previewSeq) {
+        const v = this.VERSIONS.versions.find((x) => x.seq === this.previewSeq);
+        badge.hidden = false;
+        badge.textContent = `预览 #${this.previewSeq}${v ? ' · ' + v.label : ''}`;
+        badge.title = '你现在看的是历史版本，文件没有被改动。点回「当前版本」恢复实时预览。';
+      } else {
+        badge.hidden = true;
+      }
+    }
+
+    async openHistory() {
+      try {
+        const data = await MP.api(this.page.api('/versions'));
+        this.VERSIONS = {
+          current: data.current || { seq: 0, dirty: 0 },
+          versions: data.versions || [],
+        };
+      } catch (e) {
+        MP.alert(e.message || '读不到版本记录');
+        return;
+      }
+
+      const mask = document.createElement('div');
+      mask.className = 'modal-mask';
+      const card = document.createElement('div');
+      card.className = 'modal historyModal';
+      card.innerHTML = ''
+        + '<button type="button" class="modal-x" aria-label="关闭">×</button>'
+        + '<h2 class="modal-title">改动历史</h2>'
+        + '<p class="hint histHint">每次改动存一个带编号的版本。点一行可以在右侧预览那一版，'
+        +   '文件不会被改动；确认要退回去再点「恢复到此版本」。</p>'
+        + '<div class="histCurrent"></div>'
+        + '<div class="historyList"></div>';
+
+      const list = card.querySelector('.historyList');
+      const curBox = card.querySelector('.histCurrent');
+      const history = { mask, card, list, curBox };
+      this.history = history;
+
+      const close = () => {
+        this.closeHistory(history);
+      };
+      card.querySelector('.modal-x').addEventListener('click', close);
+      mask.addEventListener('click', (e) => { if (e.target === mask) close(); });
+      const onEsc = (e) => {
+        if (e.key !== 'Escape') return;
+        document.removeEventListener('keydown', onEsc);
+        close();
+      };
+      document.addEventListener('keydown', onEsc);
+
+      this.renderHistory(history);
+      mask.appendChild(card);
+      document.body.appendChild(mask);
+    }
+
+    closeHistory(history) {
+      history.mask.remove();
+      // 关掉面板时如果还在预览旧版本，保持现状（用户可能正在看），不自动跳回
+    }
+
+    /** 顶部「当前版本」栏 + 列表，一起重画（切预览时两者都要变）。 */
+    renderHistory(history) {
+      const { curBox, list } = history;
+      curBox.textContent = '';
+      list.textContent = '';
+
+      const cur = this.VERSIONS.current;
+      const shown = this.previewSeq || cur.seq;
+      const row = this.VERSIONS.versions.find((v) => v.seq === shown);
+
+      // ---- 当前版本栏 ----
+      const label = document.createElement('div');
+      label.className = 'histCurLabel';
+      label.textContent = this.previewSeq ? '正在预览' : '当前版本';
+      curBox.appendChild(label);
+
+      const main = document.createElement('div');
+      main.className = 'histCurMain';
+
+      if (!cur.seq && !this.VERSIONS.versions.length) {
+        const none = document.createElement('b');
+        none.textContent = '还没有任何版本';
+        main.appendChild(none);
+        const tip = document.createElement('span');
+        tip.className = 'muted';
+        tip.textContent = '让 agent 改一次，或手动保存一次，就会生成 #1';
+        main.appendChild(tip);
+      } else {
+        const num = document.createElement('b');
+        num.className = 'histCurNum';
+        num.textContent = shown ? '#' + shown : '无';
+        main.appendChild(num);
+
+        if (row) {
+          const txt = document.createElement('span');
+          txt.className = 'histCurText';
+          txt.textContent = row.label || '改动';
+          main.appendChild(txt);
+
+          const when = document.createElement('span');
+          when.className = 'muted';
+          when.textContent = this.fmtTime(row.createdAt) + ' · ' + this.page.fmtSize(row.size);
+          main.appendChild(when);
+        }
+
+        // 文件已不等于任何版本（手动改过 / 版本超限没存成）
+        if (!this.previewSeq && cur.dirty) {
+          const dirty = document.createElement('i');
+          dirty.className = 'histDirty';
+          dirty.textContent = '已修改';
+          dirty.title = '当前文件和这个版本已经不一致了（手动编辑过，或上次改动没能存成版本）';
+          main.appendChild(dirty);
+        }
+      }
+      curBox.appendChild(main);
+
+      // 预览旧版本时给一个回到当前的操作
+      if (this.previewSeq) {
+        const back = document.createElement('button');
+        back.type = 'button';
+        back.className = 'tiny ghost histBack';
+        back.textContent = '回到当前版本';
+        back.addEventListener('click', () => {
+          this.previewVersion(0);
+          this.renderHistory(history);
+        });
+        curBox.appendChild(back);
+      }
+
+      // ---- 版本列表 ----
+      if (!this.VERSIONS.versions.length) {
+        const empty = document.createElement('div');
+        empty.className = 'historyEmpty';
+        empty.textContent = '还没有改动记录。';
+        list.appendChild(empty);
+        return;
+      }
+
+      const rerender = () => this.renderHistory(history);
+      this.VERSIONS.versions.forEach((v) => list.appendChild(this.versionRow(v, rerender)));
+    }
+
+    versionRow(v, rerender) {
+      const row = document.createElement('div');
+      row.className = 'historyRow';
+      if (v.seq === (this.previewSeq || this.VERSIONS.current.seq)) row.classList.add('on');
+      if (v.seq === this.VERSIONS.current.seq) row.classList.add('current');
+
+      const info = document.createElement('div');
+      info.className = 'historyInfo';
+
+      const head = document.createElement('div');
+      head.className = 'histRowHead';
+
+      const num = document.createElement('b');
+      num.className = 'histNum';
+      num.textContent = '#' + v.seq;
+      head.appendChild(num);
+
+      const title = document.createElement('span');
+      title.className = 'histRowTitle';
+      title.textContent = v.label || '改动';
+      head.appendChild(title);
+
+      if (v.seq === this.VERSIONS.current.seq) {
+        const tag = document.createElement('i');
+        tag.className = 'histTag';
+        tag.textContent = '当前';
+        head.appendChild(tag);
+      }
+      info.appendChild(head);
+
+      const meta = document.createElement('span');
+      meta.className = 'muted histMeta';
+      meta.textContent = this.fmtTime(v.createdAt) + ' · ' + this.page.fmtSize(v.size);
+      info.appendChild(meta);
+
+      // 点整行 = 预览，不改文件
+      row.addEventListener('click', () => {
+        this.previewVersion(v.seq);
+        rerender();
+      });
+      row.appendChild(info);
+
+      // 恢复按钮单独一个，避免误点
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'tiny ghost';
+      btn.textContent = '恢复到此版本';
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.restoreVersionTo(v, btn, rerender);
+      });
+      row.appendChild(btn);
+
+      return row;
+    }
+
+    fmtTime(iso) {
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return iso || '';
+      const p = (n) => String(n).padStart(2, '0');
+      return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+    }
+
+    /**
+     * 真正恢复到某一版（会写文件）。
+     *
+     * 注意：这一步**不产生新版本号**，只是把当前指针指回去；
+     * 列表里其它版本原样保留，当前版本栏变成目标版本。
+     */
+    async restoreVersionTo(v, btn, rerender) {
+      const ok = await MP.ask({
+        text: `把文件恢复到 #${v.seq}（${v.label || '这次改动'}）？\n`
+          + '当前文件会被这一版的内容替换。其它版本记录都还在，随时可以再切回来。',
+        buttons: [
+          { key: 'cancel', label: '取消' },
+          { key: 'restore', label: '恢复', primary: true },
+        ],
+      });
+      if (ok !== 'restore') return;
+
+      btn.disabled = true;
+      btn.textContent = '恢复中…';
+      try {
+        await MP.api(this.page.api('/versions/' + v.seq + '/restore'), { method: 'POST' });
+
+        // 重新拉一次列表（当前指针变了）
+        const data = await MP.api(this.page.api('/versions'));
+        this.VERSIONS = {
+          current: data.current || { seq: v.seq, dirty: 0 },
+          versions: data.versions || [],
+        };
+        this.previewSeq = 0;   // 恢复后看的就是当前版本
+        this.syncPreviewBadge();
+        this.reload();
+        this.page.editor.loadFiles();
+        if (rerender) rerender();
+        MP.toast(`已恢复到 #${v.seq}`);
+      } catch (e) {
+        btn.disabled = false;
+        btn.textContent = '恢复到此版本';
+        MP.alert(e.message || '恢复失败');
+      }
+    }
+  }
+
+  /* ---------------------------------------------------------------- 会话、消息、模型与图片附件 */
+
+  class ConversationController {
+    constructor(page) {
+      this.page = page;
+
+      // 会话
+      this.THREADS = [];
+      this.threadId = 0;          // 当前会话；0 表示还没选（首次进来自动落到最近一个）
+      this.sending = false;
+
+      // 当前这轮 agent 的取消句柄。
+      // 必须放在实例字段：点击处理器和 Esc 监听都在 sendMessage 外面，
+      // 早先把它写在函数里，外面读不到直接抛 ReferenceError，点发送毫无反应。
+      this.activeCancel = null;
+
+      // 模型清单只在进页面时拿一次；切换会话时按会话上记的 model 同步显示
+      this.MODELS = [];
+      this.DEFAULT_MODEL = '';
+      this.MODES = [];
+
+      // 待发送的图片。{ id, mime, size, url, originalBytes, compressed }
+      // id 是服务端返回的附件 id，url 是本地 blob 预览（发送成功后释放）
+      this.PENDING_IMAGES = [];
+
+      // 准入上限：与 lib/config.js 的 ATTACH_MAX_BYTES / ATTACH_MAX_PER_MESSAGE 对齐。
+      // 20 MB 能覆盖手机原图和 4K 截图；超过基本是误传。
+      this.MAX_IMAGES = 6;
+      this.MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+      // 只收这三种。GIF 故意不支持：canvas 会把它变成静态第一帧，
+      // 与其让用户发出去发现不动了，不如在入口就说清楚。
+      this.OK_IMAGE_TYPES = /^image\/(png|jpeg|webp)$/;
+
+      this.openMenuEl = null;
+
+      this.msgs = document.getElementById('msgs');
+      this.input = document.getElementById('input');
+      this.send = document.getElementById('send');
+      this.threadList = document.getElementById('threadList');
+      this.modelPick = document.getElementById('modelPick');
+      this.modelPickLabel = document.getElementById('modelPickLabel');
+      this.modePick = document.getElementById('modePick');
+      this.modePickLabel = document.getElementById('modePickLabel');
+      this.attachBar = document.getElementById('attachBar');
+      this.attachList = document.getElementById('attachList');
+      this.attachHint = document.getElementById('attachHint');
+      this.plus = document.getElementById('plus');
+      this.filePick = document.getElementById('filePick');
+      this.chatTitle = document.getElementById('chatTitle');
+      this.chatMore = document.getElementById('chatMore');
+      this.newThread = document.getElementById('newThread');
+      this.composer = this.input.closest('.wsComposer');
+
+      this.bindEvents();
+    }
+
+    bindEvents() {
+      // 模型框
+      this.modelPick.addEventListener('click', (e) => this.onModelPickClick(e));
+      // 模式框
+      this.modePick.addEventListener('click', (e) => this.onModePickClick(e));
+
+      // 点别处 / 按 Esc / 滚动 / 改窗口大小都收起菜单
+      document.addEventListener('click', () => this.closeThreadMenu());
+      document.addEventListener('keydown', (e) => { if (e.key === 'Escape') this.closeThreadMenu(); });
+      document.addEventListener('scroll', () => this.closeThreadMenu(), true);
+      window.addEventListener('resize', () => this.closeThreadMenu());
+
+      // 顶部「⋯」：对当前会话开菜单
+      this.chatMore.addEventListener('click', (e) => this.onChatMoreClick(e));
+      // 新对话
+      this.newThread.addEventListener('click', () => this.onNewThreadClick());
+
+      // 发送键兼任停止键
+      this.send.addEventListener('click', () => this.onSendClick());
+      // Esc 也能停：手在键盘上时不用去够按钮
+      document.addEventListener('keydown', (e) => this.onDocumentKeydown(e));
+      this.input.addEventListener('keydown', (e) => this.onInputKeydown(e));
+
+      // ＋ 按钮：打开系统文件选择
+      this.plus.addEventListener('click', () => this.filePick.click());
+      this.filePick.addEventListener('change', () => this.onFilePickChange());
+
+      // 直接粘贴：Ctrl+V 把截图贴进对话栏
+      this.input.addEventListener('paste', (e) => this.onInputPaste(e));
+
+      // 拖拽进来也能加
+      this.composer.addEventListener('dragover', (e) => this.onComposerDragOver(e));
+      this.composer.addEventListener('dragleave', (e) => this.onComposerDragLeave(e));
+      this.composer.addEventListener('drop', (e) => this.onComposerDrop(e));
+    }
+
+    /* ---------------- 模型 ---------------- */
+
+    async loadModels() {
+      try {
+        const data = await MP.api('/api/agent/tools');
+        this.MODELS = data.models || [];
+        this.DEFAULT_MODEL = data.defaultModel || '';
+        this.MODES = data.modes || [];
+      } catch {
+        this.MODELS = [];
+        this.DEFAULT_MODEL = '';
+        this.MODES = [];
+      }
+      this.syncModelLabel();
+    }
+
+    /** 当前会话的模型 id（没设就用默认的可用模型）。 */
+    currentModelId() {
+      const t = this.THREADS.find((x) => x.id === this.threadId);
+      const wanted = (t && t.model) || this.DEFAULT_MODEL;
+      const m = this.MODELS.find((x) => x.id === wanted) || this.MODELS.find((x) => x.ready);
+      return m ? m.id : '';
+    }
+
+    /** 当前会话的模式（chat / code）。 */
+    currentMode() {
+      const t = this.THREADS.find((x) => x.id === this.threadId);
+      return (t && t.mode) || 'code';
+    }
+
+    /**
+     * 底部两个上拉框：各自独立显示和选择。
+     * 没配 key 时模型框置灰不可点，模式框照常可用。
+     */
+    syncModelLabel() {
+      const id = this.currentModelId();
+      const m = this.MODELS.find((x) => x.id === id);
+      const mode = this.currentMode();
+      const modeInfo = this.MODES.find((x) => x.id === mode);
+
+      // 模型框
+      if (!m) {
+        this.modelPickLabel.textContent = '未接模型';
+        this.modelPick.title = '服务器还没配置模型，先在环境变量里加 LLM_API_KEY';
+        this.modelPick.classList.add('off');
+        this.modelPick.disabled = true;
+      } else {
+        this.modelPickLabel.textContent = m.label;
+        this.modelPick.title = `${m.provider} / ${m.model}`;
+        this.modelPick.classList.remove('off');
+        this.modelPick.disabled = false;
+      }
+
+      // 模式框
+      this.modePickLabel.textContent = modeInfo ? modeInfo.label : '编码';
+      this.modePick.title = modeInfo ? modeInfo.hint : '可以读写文件';
+      this.modePick.classList.toggle('isChat', mode === 'chat');
+    }
+
+    /** 把改动落到当前会话上。 */
+    async patchThread(patch) {
+      const t = this.THREADS.find((x) => x.id === this.threadId);
+      if (!t) {
+        MP.toast('先建一个会话');
+        return false;
+      }
+      try {
+        await MP.api(this.page.api('/threads/' + this.threadId), { method: 'PUT', body: patch });
+        Object.assign(t, patch);
+        this.syncModelLabel();
+        this.syncChatTitle();
+        return true;
+      } catch (e) {
+        MP.toast(e.message || '切换失败');
+        return false;
+      }
+    }
+
+    /* ---------------- 上拉框（下拉面板） ---------------- */
+    // 面板实现放在 studio.js（MP.openListSheet）—— 新建对话页也要用同一份，
+    // 两处各写一遍必然走样。这里只负责「点哪个按钮弹什么内容」。
+
+    // 模型框：只列真正可用的（有 key + 支持工具）
+    onModelPickClick(e) {
       e.stopPropagation();
-      restoreVersionTo(v, btn, rerender);
-    });
-    row.appendChild(btn);
+      if (this.modelPick.disabled) return;
 
-    return row;
+      const usable = this.MODELS.filter((m) => m.ready && m.supportsTools);
+      if (!usable.length) {
+        MP.alert('清单里的模型都缺 Key 或不支持工具调用');
+        return;
+      }
+      const cur = this.currentModelId();
+
+      MP.openListSheet(this.modelPick, {
+        items: usable.map((m) => ({
+          value: m.id,
+          label: m.label,
+          hint: m.hint,
+          tags: m.supportsVision ? ['能看图'] : [],
+          active: m.id === cur,
+        })),
+        onPick: async (id) => {
+          if (id === cur) return;
+          const ok = await this.patchThread({ model: id });
+          if (ok) {
+            const label = (this.MODELS.find((m) => m.id === id) || {}).label || id;
+            MP.toast('已切到 ' + label);
+          }
+        },
+      });
+    }
+
+    // 模式框
+    onModePickClick(e) {
+      e.stopPropagation();
+      const cur = this.currentMode();
+
+      MP.openListSheet(this.modePick, {
+        items: this.MODES.map((m) => ({
+          value: m.id,
+          label: m.label,
+          hint: m.hint,
+          active: m.id === cur,
+        })),
+        onPick: async (id) => {
+          if (id === cur) return;
+          const ok = await this.patchThread({ mode: id });
+          if (ok) {
+            const label = (this.MODES.find((m) => m.id === id) || {}).label || id;
+            MP.toast('已切到「' + label + '」模式');
+          }
+        },
+      });
+    }
+
+    // 滚动 / 改窗口大小时面板位置就失效了，直接收起。
+    // 注意：滚动监听是在 MP.openListSheet 里按需注册的
+    //（要区分「滚面板」和「滚页面」），studio.js 里也挂了 resize。
+
+    /* ---------------- 会话列表 ---------------- */
+
+    async loadThreads() {
+      try {
+        const data = await MP.api(this.page.api('/threads'));
+        this.THREADS = data.threads || [];
+      } catch {
+        this.THREADS = [];
+      }
+
+      // 没有任何会话时自动建一个，避免用户面对一个空下拉无从下手
+      if (!this.THREADS.length) {
+        try {
+          const created = await MP.api(this.page.api('/threads'), { method: 'POST', body: {} });
+          this.THREADS = [created.thread];
+        } catch { /* 建不出来就保持空列表，下面会显示提示 */ }
+      }
+
+      // 首次进入：落到最近更新的那个会话
+      if (!this.threadId && this.THREADS.length) this.threadId = this.THREADS[0].id;
+
+      this.renderThreads();
+      await this.loadMessages();
+    }
+
+    renderThreads() {
+      this.threadList.textContent = '';
+
+      if (!this.THREADS.length) {
+        const tip = document.createElement('div');
+        tip.className = 'wsThreadEmpty';
+        tip.textContent = '还没有会话';
+        this.threadList.appendChild(tip);
+        this.syncChatTitle();
+        return;
+      }
+
+      this.THREADS.forEach((t) => {
+        const row = document.createElement('div');
+        row.className = 'wsThread' + (t.id === this.threadId ? ' on' : '');
+        row.dataset.id = String(t.id);
+
+        const name = document.createElement('button');
+        name.type = 'button';
+        name.className = 'wsThreadName';
+        name.textContent = t.title || '未命名会话';
+        name.title = (t.title || '未命名会话') + '（' + (t.msg_count || 0) + ' 条消息）';
+        name.addEventListener('click', () => this.selectThread(t.id));
+        row.appendChild(name);
+
+        // 更多操作收进一个「⋯」按钮：以后加功能只往菜单里塞，列表行不会被撑爆
+        const more = document.createElement('button');
+        more.type = 'button';
+        more.className = 'wsThreadMore';
+        more.title = '更多操作';
+        more.setAttribute('aria-label', '更多操作');
+        more.setAttribute('aria-haspopup', 'menu');
+        more.innerHTML = '<span aria-hidden="true">···</span>';
+        more.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this.openThreadMenu(more, t);
+        });
+        row.appendChild(more);
+
+        this.threadList.appendChild(row);
+      });
+
+      // 会话标题变了、切换了，顶部导航栏的标题要跟着走
+      this.syncChatTitle();
+    }
+
+    /* ---------------- 会话的「更多」菜单 ---------------- */
+
+    /** 关掉当前打开的菜单（如果点的是菜单自己就跳过）。 */
+    closeThreadMenu() {
+      if (this.openMenuEl) {
+        this.openMenuEl.remove();
+        this.openMenuEl = null;
+      }
+    }
+
+    /**
+     * 在按钮旁边弹出操作菜单。
+     * @param {HTMLElement} anchor 「⋯」按钮
+     * @param {object} thread 对应的会话
+     */
+    openThreadMenu(anchor, thread) {
+      // 再点同一个按钮就是收起
+      if (this.openMenuEl && this.openMenuEl.dataset.for === String(thread.id)) {
+        this.closeThreadMenu();
+        return;
+      }
+      this.closeThreadMenu();
+
+      const menu = document.createElement('div');
+      menu.className = 'wsMenu';
+      menu.dataset.for = String(thread.id);
+      menu.setAttribute('role', 'menu');
+
+      this.appendThreadMenuItem(menu, '重命名', false, () => this.renameThread(thread));
+      this.appendThreadMenuItem(menu, '删除', true, () => this.removeThread(thread));
+
+      document.body.appendChild(menu);
+
+      // 贴着按钮定位，超出视口就往回收
+      const r = anchor.getBoundingClientRect();
+      const mw = menu.offsetWidth;
+      const mh = menu.offsetHeight;
+      let left = r.right - mw;
+      let top = r.bottom + 4;
+      if (left < 8) left = 8;
+      if (left + mw > window.innerWidth - 8) left = window.innerWidth - mw - 8;
+      if (top + mh > window.innerHeight - 8) top = r.top - mh - 4;
+      menu.style.left = left + 'px';
+      menu.style.top = Math.max(8, top) + 'px';
+
+      this.openMenuEl = menu;
+    }
+
+    appendThreadMenuItem(menu, label, danger, onClick) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'wsMenuItem' + (danger ? ' danger' : '');
+      btn.textContent = label;
+      btn.setAttribute('role', 'menuitem');
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.closeThreadMenu();
+        onClick();
+      });
+      menu.appendChild(btn);
+    }
+
+    /**
+     * 对话栏顶部的标题跟着当前会话说：显示会话名，没会话时显示「对话」。
+     * 对话模式的会话名后面挂个「对话」小标，和编码会话区分开。
+     */
+    syncChatTitle() {
+      const t = this.THREADS.find((x) => x.id === this.threadId);
+      const title = (t && t.title) || '对话';
+      const isChat = t && t.mode === 'chat';
+      this.chatTitle.textContent = isChat ? `${title} · 对话` : title;
+      this.chatTitle.title = t
+        ? `${title}（${Number(t.msg_count ?? t.msgCount ?? 0)} 条消息，${isChat ? '只聊天不改文件' : '可改文件'}）`
+        : '当前对话';
+      this.syncModelLabel();
+    }
+
+    /** 顶部「⋯」：对当前会话开菜单。没有会话时按钮置灰。 */
+    onChatMoreClick(e) {
+      e.stopPropagation();
+      const t = this.THREADS.find((x) => x.id === this.threadId);
+      if (!t) {
+        MP.toast('还没有会话，先点左上角「＋ 新对话」');
+        return;
+      }
+      this.openThreadMenu(this.chatMore, t);
+    }
+
+    async selectThread(id) {
+      if (id === this.threadId) return;
+      if (this.sending) {
+        MP.toast('等这条回复出来再切会话');
+        return;
+      }
+      this.threadId = id;
+      this.renderThreads();
+      await this.loadMessages();
+    }
+
+    async renameThread(t) {
+      const next = await MP.prompt({
+        text: '给这个会话起个名字',
+        value: t.title || '',
+        placeholder: '比如：改配色、加导航',
+      });
+      if (next === null) return;
+      const title = String(next).trim();
+      if (!title) return;
+      try {
+        await MP.api(this.page.api('/threads/' + t.id), { method: 'PUT', body: { title } });
+        t.title = title;
+        this.renderThreads();
+      } catch (e) {
+        MP.toast(e.message || '改名失败');
+      }
+    }
+
+    async removeThread(t) {
+      const ok = await MP.ask({
+        text: '删掉会话「' + (t.title || '未命名会话') + '」？里面的对话记录会一起删掉，删了不能恢复。',
+        buttons: [
+          { key: 'cancel', label: '取消' },
+          { key: 'delete', label: '删除', primary: true },
+        ],
+      });
+      if (ok !== 'delete') return;
+
+      try {
+        await MP.api(this.page.api('/threads/' + t.id), { method: 'DELETE' });
+        this.THREADS = this.THREADS.filter((x) => x.id !== t.id);
+        if (this.threadId === t.id) this.threadId = this.THREADS.length ? this.THREADS[0].id : 0;
+        if (!this.THREADS.length) {
+          await this.loadThreads();   // 删光了就再建一个默认的
+          return;
+        }
+        this.renderThreads();
+        await this.loadMessages();
+      } catch (e) {
+        MP.toast(e.message || '删除失败');
+      }
+    }
+
+    async onNewThreadClick() {
+      if (this.sending) {
+        MP.toast('等这条回复出来再开新对话');
+        return;
+      }
+      try {
+        const created = await MP.api(this.page.api('/threads'), { method: 'POST', body: {} });
+        this.THREADS.unshift(created.thread);
+        this.threadId = created.thread.id;
+        this.renderThreads();
+        await this.loadMessages();
+        this.input.focus();
+      } catch (e) {
+        MP.toast(e.message || '建会话失败');
+      }
+    }
+
+    /* ---------------- 消息 ---------------- */
+
+    async loadMessages() {
+      if (!this.threadId) {
+        MP.renderMessages(this.msgs, [], '还没有会话，点左上角「新对话」开始。');
+        return;
+      }
+      try {
+        const data = await MP.api(this.page.api('/threads/' + this.threadId + '/messages'));
+        // 第四个参数是这一会话的历史任务：用来重建「执行过程」面板。
+        // 不传的话刷新后只剩气泡，思考和工具调用过程全丢（用户报的问题）。
+        MP.renderMessages(this.msgs, data.messages || [], '有什么想改的，直接说。', data.tasks || []);
+      } catch {
+        MP.renderMessages(this.msgs, [], '对话记录加载失败，可以继续发消息。');
+      }
+    }
+
+    /**
+     * 给 agent 回复的发送按钮切到「停止」态。
+     */
+    enterRunning() {
+      this.send.disabled = false;
+      this.send.classList.add('stopping');
+      this.send.textContent = '■';
+      this.send.title = '停止生成（Esc）';
+    }
+
+    exitRunning() {
+      this.send.classList.remove('stopping');
+      this.send.textContent = '↑';
+      this.send.title = '发送（Enter）';
+      this.send.disabled = false;
+      this.activeCancel = null;
+    }
+
+    onMessageStarted(data, ctl, attachIds) {
+      this.activeCancel = ctl;
+      this.enterRunning();
+      // 消息已经发出去了：立刻清空待发送区。
+      // 不能等整轮跑完再清 —— 生成要几十秒，图一直挂在那儿会让人以为没发出去。
+      this.clearImages();
+      if (data.model && data.model.id) {
+        this.modelPickLabel.textContent = data.model.label || data.model.id;
+      }
+      // 服务端说这个模型看不了图：提醒一句，但不要拦（用户可能就是想试试）。
+      // 现在 8 个模型都能看图，这段是给以后新增的模型兜底。
+      if (attachIds.length && data.vision === false) {
+        MP.toast('当前模型看不了图片，换一个能看图的模型');
+      }
+    }
+
+    onMessageReply(content, attachIds) {
+      // 第一条消息自动给会话起名，列表里不再全是「新对话」。
+      // 注意字段来源有两处：接口列表是 msg_count（下划线），新建返回的是 msgCount，
+      // 两个都要认，否则自动改名永远不触发。
+      const t = this.THREADS.find((x) => x.id === this.threadId);
+      const count = t ? Number(t.msg_count ?? t.msgCount ?? 0) : 0;
+      if (t && (!t.title || t.title === '新对话') && count === 0) {
+        // 只有图没文字时，用「[图片]」当标题，别留空
+        const title = content.slice(0, 20) || (attachIds.length ? '[图片]' : '');
+        if (title) {
+          MP.api(this.page.api('/threads/' + this.threadId), { method: 'PUT', body: { title } })
+            .then(() => {
+              t.title = title;
+              t.msg_count = 2;
+              this.renderThreads();
+            })
+            .catch(() => {});
+        }
+      }
+      // agent 改了文件，预览要跟着刷新
+      this.page.preview.reload();
+      this.page.editor.loadFiles();
+    }
+
+    /**
+     * 发一条消息。
+     * @param {string|null} text  文字；null 表示取输入框里的内容
+     * @param {number[]} [extraAttachIds] 额外的附件 id（/new 带过来的图，
+     *        已经在建草稿时传好了，这里直接复用，不再上传一遍）
+     */
+    async sendMessage(text, extraAttachIds) {
+      if (this.sending) return;
+      const content = String(text == null ? this.input.value : text).trim();
+      // 只有图没有文字也算合法：「照这个图改」经常懒得打字
+      const readyImages = this.PENDING_IMAGES.filter((img) => img.id);
+      const preset = Array.isArray(extraAttachIds) ? extraAttachIds : [];
+      if (!content && !readyImages.length && !preset.length) return;
+      if (!this.threadId) {
+        MP.toast('先建一个会话');
+        return;
+      }
+      // 还有图在上传：等它传完，不然会发出一条「少一张图」的消息
+      if (this.PENDING_IMAGES.some((img) => img.uploading)) {
+        MP.toast('图片还在上传，稍等一下');
+        return;
+      }
+
+      this.sending = true;
+      this.send.disabled = true;
+      if (text == null) this.input.value = '';
+      MP.autoGrow(this.input)();
+
+      // 发送前把图片 id 抓下来：发完要清空待发送区
+      const attachIds = [...preset, ...readyImages.map((img) => img.id)];
+
+      // 跑的过程中发送按钮变成「停止」：同一个按钮两种状态，
+      // 用户不用去找另一个停的地方（这也是 ChatGPT / Cursor 的做法）
+      try {
+        await MP.pushMessage({
+          list: this.msgs,
+          username: this.page.USERNAME,
+          name: this.page.NAME,
+          content,
+          threadId: this.threadId,
+          attachIds,
+          // 任务开跑：按钮切成停止态；模型框同步成实际用的那个
+          //（服务端可能因为原模型连不上而降级到别的，这里要跟上）
+          onStarted: (data, ctl) => {
+            this.onMessageStarted(data, ctl, attachIds);
+          },
+          onReply: () => {
+            this.onMessageReply(content, attachIds);
+          },
+        });
+      } catch (e) {
+        MP.toast(e.message || '发送失败');
+      } finally {
+        this.sending = false;
+        this.exitRunning();
+        this.input.focus();
+      }
+    }
+
+    onSendClick() {
+      if (this.activeCancel) { this.activeCancel.cancel(); return; }
+      this.sendMessage(null);
+    }
+
+    onDocumentKeydown(e) {
+      if (e.key === 'Escape' && this.activeCancel) {
+        e.preventDefault();
+        this.activeCancel.cancel();
+      }
+    }
+
+    onInputKeydown(e) {
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+        e.preventDefault();
+        this.sendMessage(null);
+      }
+    }
+
+    /* ---------------- 图片附件 ---------------- */
+
+    /** 刷新图片条：有条就显示、把对话区往上顶；没有就收起。 */
+    renderAttachBar() {
+      this.attachList.textContent = '';
+      const n = this.PENDING_IMAGES.length;
+      if (!n) {
+        this.attachBar.hidden = true;
+        this.attachHint.textContent = '';
+        return;
+      }
+      this.attachBar.hidden = false;
+
+      this.PENDING_IMAGES.forEach((img, i) => {
+        const box = document.createElement('div');
+        box.className = 'wsAttach';
+        // 悬停提示压缩前后的对比，用户能知道「我传的 18MB 变成 300KB 了」。
+        // 压缩这件事只在 tooltip 里说，**不在图上贴角标** ——
+        // 那个「压」字会挡住缩略图内容，而用户此刻关心的是「我选对图了吗」。
+        box.title = img.compressed
+          ? `${MP.formatBytes(img.originalBytes)} → ${MP.formatBytes(img.size)}（已自动压缩）`
+          : `${img.mime} · ${MP.formatBytes(img.size)}`;
+
+        const el = document.createElement('img');
+        el.src = img.url;
+        el.alt = '待发送图片';
+        // 点缩略图看大图：和在对话栏里点已发出的图是同一个浮层（MP.viewImage）
+        el.addEventListener('click', () => MP.viewImage(img.url));
+        box.appendChild(el);
+
+        const del = document.createElement('button');
+        del.type = 'button';
+        del.className = 'wsAttachDel';
+        del.textContent = '×';
+        del.title = '移除这张图';
+        del.addEventListener('click', (e) => {
+          // 别让删除按钮的点击冒泡到缩略图，否则点「×」还会弹一次大图
+          e.stopPropagation();
+          this.removeImage(i);
+        });
+        box.appendChild(del);
+
+        this.attachList.appendChild(box);
+      });
+
+      // 模型看不了图时提前提醒（当前 8 个模型都能看，这段是给以后新增的模型兜底）
+      const m = this.MODELS.find((x) => x.id === this.currentModelId());
+      if (m && !m.supportsVision) {
+        this.attachHint.textContent = `${m.label} 看不了图片，换一个能看图的模型`;
+        this.attachHint.classList.add('warn');
+      } else {
+        // 只显示张数。体积和「压缩省了多少」不显示 ——
+        // 那是技术细节，且悬停在缩略图上就能看到具体数字（title 里有）。
+        this.attachHint.textContent = `${n}/${this.MAX_IMAGES} 张`;
+        this.attachHint.classList.remove('warn');
+      }
+    }
+
+    formatSize(n) {
+      return MP.formatBytes(n);
+    }
+
+    removeImage(index) {
+      const [gone] = this.PENDING_IMAGES.splice(index, 1);
+      if (gone && gone.url) URL.revokeObjectURL(gone.url);
+      this.renderAttachBar();
+    }
+
+    clearImages() {
+      this.PENDING_IMAGES.forEach((img) => { if (img.url) URL.revokeObjectURL(img.url); });
+      this.PENDING_IMAGES = [];
+      this.renderAttachBar();
+    }
+
+    /**
+     * 加一张图：先归一化（浏览器里压缩）→ 本地预览 → 传到服务端拿 id。
+     *
+     * 顺序很重要：**先压缩再上传**。原图 20 MB 直接传上去，服务端要完整收下
+     * 20 MB 才能判断，白费流量；压到 300 KB 再传，快 10 倍还不占库。
+     */
+    async addImage(file) {
+      if (!file) return;
+      if (this.PENDING_IMAGES.length >= this.MAX_IMAGES) {
+        MP.toast(`最多 ${this.MAX_IMAGES} 张图`);
+        return;
+      }
+      if (!this.OK_IMAGE_TYPES.test(file.type)) {
+        MP.toast('只支持 PNG / JPEG / WEBP（不支持 GIF）');
+        return;
+      }
+      if (file.size > this.MAX_IMAGE_BYTES) {
+        MP.toast(`图片太大，单张上限 ${this.MAX_IMAGE_BYTES / 1024 / 1024} MB`);
+        return;
+      }
+      if (!this.threadId) {
+        MP.toast('先建一个会话');
+        return;
+      }
+
+      // 先占位：用户在压缩期间也能看到「正在处理」的格子
+      const entry = {
+        id: null,
+        mime: file.type,
+        size: file.size,
+        originalBytes: file.size,
+        compressed: false,
+        url: null,
+        uploading: true,
+      };
+      this.PENDING_IMAGES.push(entry);
+      this.renderAttachBar();
+
+      try {
+        // ① 归一化：长边 2048、JPEG 0.9，超过 1 MB 再按阶梯压
+        const norm = await MP.normalizeImage(file);
+        entry.originalBytes = norm.originalBytes;
+        entry.size = norm.bytes;
+        entry.compressed = norm.changed;
+        entry.mime = norm.changed ? 'image/jpeg' : file.type;
+        entry.url = URL.createObjectURL(norm.blob);
+        this.renderAttachBar();
+
+        // ② 上传压缩后的那份
+        const buf = await norm.blob.arrayBuffer();
+        const type = norm.changed ? 'image/jpeg' : file.type;
+        const res = await fetch(this.page.api('/attachments?threadId=' + this.threadId), {
+          method: 'POST',
+          headers: { 'content-type': type },
+          body: buf,
+          credentials: 'same-origin',
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok) throw new Error(data.message || '上传失败');
+        entry.id = data.attachment.id;
+        entry.mime = data.attachment.mime;
+        entry.size = data.attachment.size;
+        entry.deduped = Boolean(data.attachment.deduped);
+        entry.uploading = false;
+        this.renderAttachBar();
+      } catch (e) {
+        const i = this.PENDING_IMAGES.indexOf(entry);
+        if (i >= 0) this.removeImage(i);
+        MP.toast(e.message || '图片上传失败');
+      }
+    }
+
+    /** 从剪贴板 / 拖拽里的 File 列表批量加图。 */
+    addImageFiles(files) {
+      const list = [...(files || [])].filter((f) => f && /^image\//.test(f.type));
+      if (!list.length) return false;
+      list.slice(0, this.MAX_IMAGES - this.PENDING_IMAGES.length).forEach((f) => this.addImage(f));
+      return true;
+    }
+
+    onFilePickChange() {
+      this.addImageFiles(this.filePick.files);
+      this.filePick.value = '';   // 清空，同一张图能再选一次
+    }
+
+    onInputPaste(e) {
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      const files = [];
+      for (const item of items) {
+        if (item.kind === 'file' && /^image\//.test(item.type)) {
+          const f = item.getAsFile();
+          if (f) files.push(f);
+        }
+      }
+      if (files.length) {
+        e.preventDefault();    // 别把剪贴板里的二进制当文本塞进输入框
+        this.addImageFiles(files);
+      }
+    }
+
+    onComposerDragOver(e) {
+      if (![...(e.dataTransfer?.types || [])].includes('Files')) return;
+      e.preventDefault();
+      this.composer.classList.add('dragOver');
+    }
+
+    onComposerDragLeave(e) {
+      if (e.relatedTarget && this.composer.contains(e.relatedTarget)) return;
+      this.composer.classList.remove('dragOver');
+    }
+
+    onComposerDrop(e) {
+      this.composer.classList.remove('dragOver');
+      if (!e.dataTransfer?.files?.length) return;
+      e.preventDefault();
+      this.addImageFiles(e.dataTransfer.files);
+    }
   }
 
-  const close = () => {
-    mask.remove();
-    // 关掉面板时如果还在预览旧版本，保持现状（用户可能正在看），不自动跳回
-  };
-  card.querySelector('.modal-x').addEventListener('click', close);
-  mask.addEventListener('click', (e) => { if (e.target === mask) close(); });
-  document.addEventListener('keydown', function onEsc(e) {
-    if (e.key !== 'Escape') return;
-    document.removeEventListener('keydown', onEsc);
-    close();
-  });
-
-  render();
-  mask.appendChild(card);
-  document.body.appendChild(mask);
-}
-
-function fmtTime(iso) {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso || '';
-  const p = (n) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
-}
-
-/**
- * 真正恢复到某一版（会写文件）。
- *
- * 注意：这一步**不产生新版本号**，只是把当前指针指回去；
- * 列表里其它版本原样保留，当前版本栏变成目标版本。
- */
-async function restoreVersionTo(v, btn, rerender) {
-  const ok = await MP.ask({
-    text: `把文件恢复到 #${v.seq}（${v.label || '这次改动'}）？\n`
-      + '当前文件会被这一版的内容替换。其它版本记录都还在，随时可以再切回来。',
-    buttons: [
-      { key: 'cancel', label: '取消' },
-      { key: 'restore', label: '恢复', primary: true },
-    ],
-  });
-  if (ok !== 'restore') return;
-
-  btn.disabled = true;
-  btn.textContent = '恢复中…';
-  try {
-    await MP.api(api('/versions/' + v.seq + '/restore'), { method: 'POST' });
-
-    // 重新拉一次列表（当前指针变了）
-    const data = await MP.api(api('/versions'));
-    VERSIONS = {
-      current: data.current || { seq: v.seq, dirty: 0 },
-      versions: data.versions || [],
-    };
-    previewSeq = 0;   // 恢复后看的就是当前版本
-    syncPreviewBadge();
-    reload();
-    loadFiles();
-    if (rerender) rerender();
-    MP.toast(`已恢复到 #${v.seq}`);
-  } catch (e) {
-    btn.disabled = false;
-    btn.textContent = '恢复到此版本';
-    MP.alert(e.message || '恢复失败');
-  }
-}
-
-document.getElementById('historyBtn').addEventListener('click', openHistory);
-
-/* ---------------------------------------------------------------- 导出 */
-
-document.getElementById('exportBtn').addEventListener('click', () => {
-  if (dirty) {
-    MP.alert('先把代码保存了再导出');
-    return;
-  }
-  // 走浏览器原生下载：后端已经设了 Content-Disposition: attachment
-  location.href = api('/export');
-});
-
-/* ---------------------------------------------------------------- 发布 */
-
-document.getElementById('publish').addEventListener('click', () => {
-  if (dirty) {
-    MP.alert('先把代码保存了再发布');
-    return;
-  }
-  MP.publishDialog({
-    username: USERNAME,
-    draft: { name: NAME, title: SITE.title, description: SITE.description, tag: SITE.tag },
-    onPublished: () => {
-      SITE.status = 'active';
-      document.getElementById('wsBadge').textContent = '已发布';
-    },
-  });
-});
-
-document.getElementById('openDraft').addEventListener('click', () => {
-  window.open(MP.draftUrl(USERNAME, NAME), '_blank', 'noopener');
-});
-
-initLayout();
-boot();
+  new WorkspacePage().init();
+})();
 </script>
 </body>
 </html>

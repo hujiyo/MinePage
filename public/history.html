@@ -20,101 +20,112 @@
 
 <script src="/_assets/app.js"></script>
 <script>
-MP.topbar({ active: 'history' });
-
-let records = [];   // [{ ...site, viewedAt }]
-
-const groupsBox = document.getElementById('groups');
-const emptyBox = document.getElementById('empty');
-const subBox = document.getElementById('sub');
-
-/** 按时间归到「今天 / 昨天 / 更早」三组。 */
-function bucketOf(value) {
-  const d = MP.toDate(value);
-  if (!d) return '更早';
-  const today = new Date();
-  const sameDay = (a, b) => a.getFullYear() === b.getFullYear()
-    && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
-  if (sameDay(d, today)) return '今天';
-  if (sameDay(d, new Date(today.getTime() - 86400e3))) return '昨天';
-  return '更早';
-}
-
-function render() {
-  groupsBox.textContent = '';
-  emptyBox.hidden = records.length > 0;
-  subBox.textContent = records.length
-    ? '共 ' + records.length + ' 条记录，最多保留 100 条。'
-    : '还没有观看记录，去首页逛逛吧。';
-
-  ['今天', '昨天', '更早'].forEach((label) => {
-    const list = records.filter((r) => bucketOf(r.viewedAt) === label);
-    if (!list.length) return;
-
-    const h = document.createElement('h2');
-    h.textContent = label;
-    h.style.margin = '24px 0 10px';
-    groupsBox.appendChild(h);
-
-    const box = document.createElement('div');
-    box.className = 'rows';
-    list.forEach((r) => box.appendChild(rowItem(r)));
-    groupsBox.appendChild(box);
-  });
-}
-
-function rowItem(site) {
-  const el = document.createElement('div');
-  el.className = 'rowItem';
-  el.innerHTML =
-    '<div class="rthumb" style="background:' + MP.grad(site) + '">' + MP.esc(MP.initial(site)) + '</div>'
-    + '<div class="grow">'
-    +   '<div class="t"><a href="' + MP.viewUrl(site) + '">' + MP.esc(site.title || site.name) + '</a></div>'
-    +   '<div class="d">' + MP.esc(site.author.name) + ' · ' + MP.esc(site.tagLabel || MP.tagLabel(site.tag))
-    +     ' · ' + MP.fmtNum(site.views) + ' 次浏览</div>'
-    + '</div>'
-    + '<span class="muted" style="font-size:12px;flex:none">' + MP.fmtTime(site.viewedAt) + '</span>'
-    + '<button type="button" class="ghost tiny" title="删除这条记录">删除</button>';
-
-  el.querySelector('button').addEventListener('click', async () => {
-    try {
-      // 历史按站点删除：/api/history/<用户名>/<站名>
-      await MP.api('/api/history/' + encodeURIComponent(site.author.username)
-        + '/' + encodeURIComponent(site.name), { method: 'DELETE' });
-      records = records.filter((x) => x !== site);
-      render();
-      MP.toast('已删除这条记录');
-    } catch (err) {
-      MP.toast(err.message);
+(() => {
+  class WatchHistoryPage {
+    constructor() {
+      this.records = [];   // [{ ...site, viewedAt }]
+      this.groupsBox = document.getElementById('groups');
+      this.emptyBox = document.getElementById('empty');
+      this.subBox = document.getElementById('sub');
     }
-  });
-  return el;
-}
 
-document.getElementById('clear').addEventListener('click', async () => {
-  if (!records.length) return;
-  if (!confirm('确定清空全部观看历史吗？')) return;
-  try {
-    await MP.api('/api/history', { method: 'DELETE' });
-    records = [];
-    render();
-    MP.toast('已清空观看历史');
-  } catch (err) {
-    MP.toast(err.message);
+    /** 按时间归到「今天 / 昨天 / 更早」三组。 */
+    bucketOf(value) {
+      const d = MP.toDate(value);
+      if (!d) return '更早';
+      const today = new Date();
+      const sameDay = (a, b) => a.getFullYear() === b.getFullYear()
+        && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+      if (sameDay(d, today)) return '今天';
+      if (sameDay(d, new Date(today.getTime() - 86400e3))) return '昨天';
+      return '更早';
+    }
+
+    render() {
+      this.groupsBox.textContent = '';
+      this.emptyBox.hidden = this.records.length > 0;
+      this.subBox.textContent = this.records.length
+        ? '共 ' + this.records.length + ' 条记录，最多保留 100 条。'
+        : '还没有观看记录，去首页逛逛吧。';
+
+      ['今天', '昨天', '更早'].forEach((label) => {
+        const list = this.records.filter((r) => this.bucketOf(r.viewedAt) === label);
+        if (!list.length) return;
+
+        const h = document.createElement('h2');
+        h.textContent = label;
+        h.style.margin = '24px 0 10px';
+        this.groupsBox.appendChild(h);
+
+        const box = document.createElement('div');
+        box.className = 'rows';
+        list.forEach((r) => box.appendChild(this.rowItem(r)));
+        this.groupsBox.appendChild(box);
+      });
+    }
+
+    rowItem(site) {
+      const el = document.createElement('div');
+      el.className = 'rowItem';
+      el.innerHTML =
+        '<div class="rthumb" style="background:' + MP.grad(site) + '">' + MP.esc(MP.initial(site)) + '</div>'
+        + '<div class="grow">'
+        +   '<div class="t"><a href="' + MP.viewUrl(site) + '">' + MP.esc(site.title || site.name) + '</a></div>'
+        +   '<div class="d">' + MP.esc(site.author.name) + ' · ' + MP.esc(site.tagLabel || MP.tagLabel(site.tag))
+        +     ' · ' + MP.fmtNum(site.views) + ' 次浏览</div>'
+        + '</div>'
+        + '<span class="muted" style="font-size:12px;flex:none">' + MP.fmtTime(site.viewedAt) + '</span>'
+        + '<button type="button" class="ghost tiny" title="删除这条记录">删除</button>';
+
+      el.querySelector('button').addEventListener('click', async () => {
+        try {
+          // 历史按站点删除：/api/history/<用户名>/<站名>
+          await MP.api('/api/history/' + encodeURIComponent(site.author.username)
+            + '/' + encodeURIComponent(site.name), { method: 'DELETE' });
+          this.records = this.records.filter((x) => x !== site);
+          this.render();
+          MP.toast('已删除这条记录');
+        } catch (err) {
+          MP.toast(err.message);
+        }
+      });
+      return el;
+    }
+
+    async onClear() {
+      if (!this.records.length) return;
+      if (!confirm('确定清空全部观看历史吗？')) return;
+      try {
+        await MP.api('/api/history', { method: 'DELETE' });
+        this.records = [];
+        this.render();
+        MP.toast('已清空观看历史');
+      } catch (err) {
+        MP.toast(err.message);
+      }
+    }
+
+    init() {
+      document.getElementById('clear').addEventListener('click', () => this.onClear());
+      this.boot();
+    }
+
+    async boot() {
+      if (!(await MP.requireLogin())) return;
+
+      try {
+        const data = await MP.api('/api/history');
+        this.records = data.sites;
+        this.render();
+      } catch (err) {
+        this.emptyBox.hidden = false;
+        this.emptyBox.textContent = err.message;
+      }
+    }
   }
-});
 
-(async () => {
-  if (!(await MP.requireLogin())) return;
-
-  try {
-    const data = await MP.api('/api/history');
-    records = data.sites;
-    render();
-  } catch (err) {
-    emptyBox.hidden = false;
-    emptyBox.textContent = err.message;
-  }
+  MP.topbar({ active: 'history' });
+  new WatchHistoryPage().init();
 })();
 </script>
 </body>

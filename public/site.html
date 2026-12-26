@@ -103,590 +103,618 @@
 
 <script src="/_assets/app.js"></script>
 <script>
-MP.topbar({ active: 'create' });
+(() => {
+  /**
+   * 编辑站点页控制器：负责站点详情加载、站点设置、卡片封面、单页 HTML 保存与多页文件管理。
+   * 页面状态全部收在实例字段里，回调通过箭头函数转调实例方法，保持 this 指向控制器。
+   */
+  class SiteEditorPage {
+    constructor() {
+      // /edit/:name  ——  站名只在作者名下唯一，作者就是当前登录账号
+      this.siteName = '';
+      this.apiBase = '';       // /api/sites/<用户名>/<站名>，拿到登录态后填
+      this.site = null;        // 站点详情
+      this.editingPath = null; // 多页站里正在编辑的文件路径
+      this.localPreview = '';  // 未上传时的本地 blob 预览地址，换图 / 复位时要释放
 
-// /edit/:name  ——  站名只在作者名下唯一，作者就是当前登录账号
-const siteName = decodeURIComponent(location.pathname.split('/')[2] || '');
-document.getElementById('siteName').textContent = siteName ? siteName : '';
+      /** 客户端上限，和上面的 hint、服务端 lib/config.js 的 MAX_COVER_BYTES 对齐。 */
+      this.COVER_MAX_BYTES = 2 * 1024 * 1024;
+      /** 扩展名 → mime：选文件时 MIME 常常是空的，扩展名更靠谱。 */
+      this.COVER_EXT_MIME = {
+        png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif',
+      };
+      this.COVER_MIMES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
 
-let API_BASE = '';   // /api/sites/<用户名>/<站名>，拿到登录态后填
+      this.coverFile = document.getElementById('coverFile');
+      this.coverPick = document.getElementById('coverPick');
+      this.coverSave = document.getElementById('coverSave');
+      this.coverRemove = document.getElementById('coverRemove');
+      this.coverPreview = document.getElementById('coverPreview');
 
-let site = null;        // 站点详情
-let editingPath = null; // 多页站里正在编辑的文件路径
-
-/**
- * 把 & < > " ' 转成 HTML 实体，供拼 innerHTML 时包住服务端返回的 message、文件名和标签。
- * 和 app.js 的 MP.esc 几乎一样，区别是本函数不兜 null / undefined（会转出 "undefined" 字样）；
- * 本页调用点传入的都是已知字符串。
- */
-function escapeHtml(text) {
-  return String(text).replace(/[&<>"']/g, (c) => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-  })[c]);
-}
-
-/**
- * 把字节数格式化成给人看的 B / KB / MB（KB、MB 保留一位小数）。
- * 只用于页头摘要、文件列表和提示里的展示，入参单位必须是字节。
- */
-function fmtSize(n) {
-  if (n >= 1024 * 1024) return (n / 1024 / 1024).toFixed(1) + ' MB';
-  if (n >= 1024) return (n / 1024).toFixed(1) + ' KB';
-  return n + ' B';
-}
-
-/** 字节数 → 「10 MB」这种整数写法，用于上限文案（和 fmtSize 的小数展示区分开）。 */
-function mbLabel(bytes) {
-  const mb = bytes / 1024 / 1024;
-  return (Number.isInteger(mb) ? mb : mb.toFixed(1)) + ' MB';
-}
-
-/**
- * 在页面底部显示一条结果（ok 决定绿色 / 红色配色），每次调用覆盖上一条。
- * html 按 HTML 插入，调用方拼文件名和 message 时要自己先 escapeHtml。
- */
-function showMsg(ok, html) {
-  const msg = document.getElementById('msg');
-  msg.hidden = false;
-  msg.className = 'result ' + (ok ? 'ok' : 'err');
-  msg.innerHTML = html;
-}
-
-// ---------------------------------------------------------------- 加载站点
-
-/**
- * 页面启动入口：GET /api/sites/:用户名/:站名（真实接口）取站点详情，填页头摘要、站点设置表单，
- * 再按 kind 决定显示「单页 HTML 编辑器」还是「多页文件列表」。
- * 地址里没有站名时只提示、不发请求；接口返回 !ok 时也只提示，此时全局 site 仍是 null
- * ——会写 site 的几个按钮（保存设置 / 保存单页 HTML / 上传文件）都在各自 hidden 的区块里，
- * 只有本函数成功时才会显示出来，所以点不到、不会踩到 null。
- * 本函数没有 try/catch，网络异常会变成未处理的 rejection，页面停在空白面板上。
- */
-async function loadSite() {
-  if (!siteName) {
-    showMsg(false, '地址不对，缺少站点名。去 <a href="/account">个人中心</a> 挑一个站点。');
-    return;
-  }
-
-  // 先拿到自己的用户名，拼出 /api/sites/<用户名>/<站名>
-  const me = await (await fetch('/api/me')).json();
-  const username = me?.user?.username;
-  if (!username) {
-    showMsg(false, '先登录再来编辑。');
-    return;
-  }
-  API_BASE = '/api/sites/' + encodeURIComponent(username) + '/' + encodeURIComponent(siteName);
-
-  const res = await fetch(API_BASE);
-  const data = await res.json();
-
-  if (!data.ok) {
-    showMsg(false, escapeHtml(data.message || '加载失败'));
-    return;
-  }
-
-  site = data.site;
-
-  const kind = site.kind === 'multi'
-    ? '多页站点 · ' + site.fileCount + ' 个文件'
-    : '单页站点';
-  const status = site.status === 'active' ? '正常' : '已下线';
-  const tagText = site.tagLabel ? ' · ' + escapeHtml(site.tagLabel) : '';
-  document.getElementById('siteMeta').innerHTML =
-    kind + tagText + ' · ' + status + ' · ' + fmtSize(site.size)
-    + ' · <a href="' + site.url + '/" target="_blank" rel="noopener">访问站点</a>';
-
-  document.getElementById('singleSection').hidden = site.kind !== 'single';
-  document.getElementById('multiSection').hidden = site.kind !== 'multi';
-  document.getElementById('addFileHint').textContent = data.limits
-    ? '单文件 ≤ ' + mbLabel(data.limits.fileBytes) + '；同名文件会被覆盖'
-    : '单文件有上限；同名文件会被覆盖';
-
-  fillMetaForm(data.tags);
-  fillMetaValues(site);
-  renderCoverPreview();
-  document.getElementById('metaSection').hidden = false;
-
-  if (site.kind === 'single') {
-    document.getElementById('htmlEditor').value = site.html;
-  } else {
-    loadFiles();
-  }
-}
-
-// ---------------------------------------------------------------- 站点设置
-
-/**
- * 用服务端随详情一起返回的标签表（data.tags，即 lib/sites.js 的 SITE_TAGS）重建「内容标签」下拉框，
- * 最前面固定加一个值为空串的「未设置」——空串就是清除标签，服务端允许。
- * 每次调用都清空重建，不保留旧选中值（选中值紧接着由 fillMetaValues 回填）。
- */
-function fillMetaForm(tags) {
-  const select = document.getElementById('metaTag');
-  select.textContent = '';
-
-  const none = document.createElement('option');
-  none.value = '';
-  none.textContent = '未设置';
-  select.appendChild(none);
-
-  (tags || []).forEach((t) => {
-    const opt = document.createElement('option');
-    opt.value = t.key;
-    opt.textContent = t.label;
-    select.appendChild(opt);
-  });
-}
-
-/**
- * 把站点详情里的 title / description / tag 回填到「站点设置」表单，没有的值就填空串。
- * 只写值、不做校验：标签白名单在服务端（isValidSiteTag），存不进库的标签不会出现在下拉框里。
- */
-function fillMetaValues(s) {
-  document.getElementById('metaTitle').value = s.title || '';
-  document.getElementById('metaDesc').value = s.description || '';
-  document.getElementById('metaTag').value = s.tag || '';
-}
-
-document.getElementById('metaSave').addEventListener('click', async (e) => {
-  const button = e.target;
-  button.disabled = true;
-
-  try {
-    const res = await fetch(API_BASE + '/meta', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        title: document.getElementById('metaTitle').value,
-        description: document.getElementById('metaDesc').value,
-        tag: document.getElementById('metaTag').value,
-      }),
-    });
-    const data = await res.json();
-    if (data.ok) {
-      site.title = data.title;
-      site.description = data.description;
-      site.tag = data.tag;
-      site.tagLabel = data.tagLabel;
-      showMsg(true, '站点设置已保存');
-    } else {
-      showMsg(false, escapeHtml(data.message || '保存失败'));
+      this.addFile = document.getElementById('addFile');
+      this.addPick = document.getElementById('addPick');
+      this.addText = document.getElementById('addText');
+      this.addSubmit = document.getElementById('addSubmit');
     }
-  } catch (err) {
-    showMsg(false, '网络出问题了：' + escapeHtml(err.message));
-  } finally {
-    button.disabled = false;
-  }
-});
 
-// ---------------------------------------------------------------- 卡片封面
+    init() {
+      MP.topbar({ active: 'create' });
 
-const coverFile = document.getElementById('coverFile');
-const coverPick = document.getElementById('coverPick');
-const coverSave = document.getElementById('coverSave');
-const coverRemove = document.getElementById('coverRemove');
-const coverPreview = document.getElementById('coverPreview');
+      this.siteName = decodeURIComponent(location.pathname.split('/')[2] || '');
+      document.getElementById('siteName').textContent = this.siteName ? this.siteName : '';
 
-/** 客户端上限，和上面的 hint、服务端 lib/config.js 的 MAX_COVER_BYTES 对齐。 */
-const COVER_MAX_BYTES = 2 * 1024 * 1024;
-/** 扩展名 → mime：选文件时 MIME 常常是空的，扩展名更靠谱。 */
-const COVER_EXT_MIME = {
-  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif',
-};
-const COVER_MIMES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
-
-let localPreview = '';   // 未上传时的本地 blob 预览地址，换图 / 复位时要释放
-
-/** 释放本地 blob 预览地址，避免换图几次就攒下几个不回收的 objectURL。 */
-function dropLocalPreview() {
-  if (localPreview) {
-    URL.revokeObjectURL(localPreview);
-    localPreview = '';
-  }
-}
-
-/**
- * 判断选中的文件能不能当封面：先看扩展名，扩展名认不出再退回 MIME。
- * 认得出返回 mime，认不出返回 null（调用方据此提示并复位）。
- */
-function coverAcceptedMime(file) {
-  const ext = String(file.name || '').split('.').pop().toLowerCase();
-  if (COVER_EXT_MIME[ext]) return COVER_EXT_MIME[ext];
-  return COVER_MIMES.includes(file.type) ? file.type : null;
-}
-
-/**
- * 读封面接口的响应。平台接口失败也是 JSON（带 message），直接用；
- * 不是 JSON 时（路由还没上线、网关 / 代理回了个 HTML 错误页）按状态码说人话，
- * 别把服务端的真实错误吞成一句「网络出问题了」。
- */
-async function readCoverReply(res, fallback) {
-  let data = null;
-  try { data = JSON.parse(await res.text()); } catch { /* 不是 JSON，走下面的状态码分支 */ }
-  if (data && typeof data === 'object') return data;
-
-  const reasons = {
-    400: '只支持 png / jpg / webp / gif 图片',
-    401: '登录状态过期了，刷新页面重新登录',
-    403: '只能改自己的站点',
-    404: '封面接口不存在，服务端可能还没更新',
-    413: '图片太大了，最大 2 MB',
-  };
-  const reason = reasons[res.status]
-    || (res.status >= 500 ? '服务端出错了，稍后再试'
-      : res.ok ? '服务端返回的不是接口数据，可能还没更新到这一版' : fallback);
-  return { ok: false, message: reason + '（HTTP ' + res.status + '）' };
-}
-
-/** 用本地 blob 预览选中的文件（还没上传时先看看效果）；旧的 blob 地址先释放掉。 */
-function showLocalPreview(file) {
-  dropLocalPreview();
-  localPreview = URL.createObjectURL(file);
-  coverPreview.src = localPreview;
-  coverPreview.hidden = false;
-}
-
-/**
- * 按服务端真实状态刷新封面预览：有自定义封面就显示（URL 加时间戳防缓存），
- * 同时亮出「移除封面」；没有就藏起预览图和移除按钮。
- * API_BASE 要到 loadSite() 成功之后才有值，没值时不拼地址（避免拼出 /cover 这种错地址）。
- */
-function renderCoverPreview() {
-  dropLocalPreview();
-  if (site && site.hasCover && API_BASE) {
-    coverPreview.src = API_BASE + '/cover?v=' + Date.now();
-    coverPreview.hidden = false;
-    coverRemove.hidden = false;
-  } else {
-    coverPreview.hidden = true;
-    coverPreview.removeAttribute('src');
-    coverRemove.hidden = true;
-  }
-}
-
-/**
- * 预览跟着「当前状态」走：手上还攥着待上传的文件就预览它，
- * 没有文件（没选 / 已传成功）就回落到服务端真实封面。
- */
-function syncCoverPreview() {
-  const file = coverFile.files[0];
-  if (file) showLocalPreview(file);
-  else renderCoverPreview();
-}
-
-coverPick.addEventListener('click', () => coverFile.click());
-
-coverFile.addEventListener('change', () => {
-  coverSave.disabled = !coverFile.files[0];
-  syncCoverPreview();
-});
-
-/** 本地预检没过：清空选择、复位上传按钮，回到服务端真实状态。 */
-function resetCoverPick(html) {
-  showMsg(false, html);
-  coverFile.value = '';
-  coverSave.disabled = true;
-  renderCoverPreview();
-}
-
-coverSave.addEventListener('click', async () => {
-  const file = coverFile.files[0];
-  if (!file) return;
-
-  const mime = coverAcceptedMime(file);
-  if (!mime) {
-    resetCoverPick('只支持 png / jpg / webp / gif 图片，换一张试试。');
-    return;
-  }
-  if (file.size > COVER_MAX_BYTES) {
-    resetCoverPick('图片太大了（' + fmtSize(file.size) + '），最大 2 MB。');
-    return;
-  }
-
-  coverSave.disabled = true;
-  let ok = false;
-  try {
-    // 原始字节直接 PUT，服务端按文件头嗅探类型，不信任 Content-Type
-    const res = await fetch(API_BASE + '/cover', {
-      method: 'PUT',
-      headers: { 'Content-Type': mime },
-      body: file,
-    });
-    const data = await readCoverReply(res, '上传失败');
-    if (data.ok) {
-      ok = true;
-      site.hasCover = true;
-      coverFile.value = '';
-      showMsg(true, '封面已更新（' + fmtSize(data.size) + '），去广场或主页看卡片效果');
-    } else {
-      showMsg(false, escapeHtml(data.message || '上传失败'));
+      this.bindEvents();
+      this.loadSite();
     }
-  } catch (err) {
-    showMsg(false, '网络出问题了：' + escapeHtml(err.message));
-  } finally {
-    // 成功后没有待上传文件、保持禁用；失败允许直接重试
-    coverSave.disabled = ok;
-    syncCoverPreview();
-  }
-});
 
-coverRemove.addEventListener('click', async () => {
-  if (!confirm('确定移除自定义封面？移除后卡片显示站点顶部的实时画面。')) return;
-  coverRemove.disabled = true;
-  try {
-    const res = await fetch(API_BASE + '/cover', { method: 'DELETE' });
-    const data = await readCoverReply(res, '移除失败');
-    if (data.ok) {
-      site.hasCover = false;
-      // 移除后手上待上传的图也不再连着「旧封面」，一并清掉，预览回落到没有封面
-      coverFile.value = '';
-      coverSave.disabled = true;
-      showMsg(true, '已移除自定义封面');
-    } else {
-      showMsg(false, escapeHtml(data.message || '移除失败'));
+    bindEvents() {
+      document.getElementById('metaSave').addEventListener('click', (e) => this.saveMeta(e));
+
+      this.coverPick.addEventListener('click', () => this.coverFile.click());
+      this.coverFile.addEventListener('change', () => this.changeCoverFile());
+      this.coverSave.addEventListener('click', () => this.saveCover());
+      this.coverRemove.addEventListener('click', () => this.removeCover());
+
+      document.getElementById('htmlSave').addEventListener('click', (e) => this.saveHtml(e));
+
+      document.getElementById('fileSave').addEventListener('click', (e) => this.saveFile(e));
+      document.getElementById('fileCancel').addEventListener('click', () => this.closeFileEditor());
+
+      this.addPick.addEventListener('click', () => this.addFile.click());
+      this.addFile.addEventListener('change', () => this.changeAddFile());
+      this.addSubmit.addEventListener('click', () => this.submitAddFile());
     }
-  } catch (err) {
-    showMsg(false, '网络出问题了：' + escapeHtml(err.message));
-  } finally {
-    coverRemove.disabled = false;
-    renderCoverPreview();
-  }
-});
 
-// ---------------------------------------------------------------- 单页保存
-
-document.getElementById('htmlSave').addEventListener('click', async (e) => {
-  const button = e.target;
-  button.disabled = true;
-
-  try {
-    const res = await fetch(API_BASE, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ html: document.getElementById('htmlEditor').value }),
-    });
-    const data = await res.json();
-    if (data.ok) {
-      showMsg(true, '已保存（' + fmtSize(data.size) + '）。<a href="' + site.url
-        + '/" target="_blank" rel="noopener">查看效果</a>');
-    } else {
-      showMsg(false, escapeHtml(data.message || '保存失败'));
+    /**
+     * 把 & < > " ' 转成 HTML 实体，供拼 innerHTML 时包住服务端返回的 message、文件名和标签。
+     * 和 app.js 的 MP.esc 几乎一样，区别是本方法不兜 null / undefined（会转出 "undefined" 字样）；
+     * 本页调用点传入的都是已知字符串。
+     */
+    escapeHtml(text) {
+      return String(text).replace(/[&<>"']/g, (c) => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+      })[c]);
     }
-  } catch (err) {
-    showMsg(false, '网络出问题了：' + escapeHtml(err.message));
-  } finally {
-    button.disabled = false;
-  }
-});
 
-// ---------------------------------------------------------------- 多页：文件列表
+    /**
+     * 把字节数格式化成给人看的 B / KB / MB（KB、MB 保留一位小数）。
+     * 只用于页头摘要、文件列表和提示里的展示，入参单位必须是字节。
+     */
+    fmtSize(n) {
+      if (n >= 1024 * 1024) return (n / 1024 / 1024).toFixed(1) + ' MB';
+      if (n >= 1024) return (n / 1024).toFixed(1) + ' KB';
+      return n + ' B';
+    }
 
-/**
- * GET /api/sites/:用户名/:站名/files（真实接口）拉多页站的文件列表，重建成表格：
- * 每行是路径 / 大小 / 更新时间，加上现挂的「编辑」和「删除」按钮。
- * 列表为空时插一行 colSpan=4 的「还没有文件」占位；删除要先 confirm，成功后重新调本函数刷新。
- * 没有 try/catch，网络异常会变成未处理的 rejection。
- */
-async function loadFiles() {
-  const res = await fetch(API_BASE + '/files');
-  const data = await res.json();
-  if (!data.ok) {
-    showMsg(false, escapeHtml(data.message || '文件列表加载失败'));
-    return;
-  }
+    /** 字节数 → 「10 MB」这种整数写法，用于上限文案（和 fmtSize 的小数展示区分开）。 */
+    mbLabel(bytes) {
+      const mb = bytes / 1024 / 1024;
+      return (Number.isInteger(mb) ? mb : mb.toFixed(1)) + ' MB';
+    }
 
-  const body = document.getElementById('fileBody');
-  body.textContent = '';
+    /**
+     * 在页面底部显示一条结果（ok 决定绿色 / 红色配色），每次调用覆盖上一条。
+     * html 按 HTML 插入，调用方拼文件名和 message 时要自己先 escapeHtml。
+     */
+    showMsg(ok, html) {
+      const msg = document.getElementById('msg');
+      msg.hidden = false;
+      msg.className = 'result ' + (ok ? 'ok' : 'err');
+      msg.innerHTML = html;
+    }
 
-  if (data.files.length === 0) {
-    const row = document.createElement('tr');
-    const cell = document.createElement('td');
-    cell.colSpan = 4;
-    cell.className = 'empty';
-    cell.textContent = '还没有文件';
-    row.appendChild(cell);
-    body.appendChild(row);
-    return;
-  }
+    // ---------------------------------------------------------------- 加载站点
 
-  data.files.forEach((file) => {
-    const row = document.createElement('tr');
-
-    const pathCell = document.createElement('td');
-    pathCell.className = 'wrap';
-    pathCell.textContent = file.path;
-    row.appendChild(pathCell);
-
-    const sizeCell = document.createElement('td');
-    sizeCell.textContent = fmtSize(file.size);
-    row.appendChild(sizeCell);
-
-    const timeCell = document.createElement('td');
-    timeCell.textContent = new Date(file.updated_at).toLocaleString('zh-CN');
-    row.appendChild(timeCell);
-
-    const actionCell = document.createElement('td');
-    actionCell.className = 'actions';
-
-    const editBtn = document.createElement('button');
-    editBtn.type = 'button';
-    editBtn.className = 'ghost tiny';
-    editBtn.textContent = '编辑';
-    editBtn.addEventListener('click', () => openFileEditor(file.path));
-    actionCell.appendChild(editBtn);
-
-    const delBtn = document.createElement('button');
-    delBtn.type = 'button';
-    delBtn.className = 'danger tiny';
-    delBtn.textContent = '删除';
-    delBtn.addEventListener('click', async () => {
-      if (!confirm('确定删除 ' + file.path + ' ？')) return;
-      const res2 = await fetch(
-        API_BASE + '/files?path='
-        + encodeURIComponent(file.path),
-        { method: 'DELETE' },
-      );
-      const data2 = await res2.json();
-      if (data2.ok) {
-        if (editingPath === file.path) closeFileEditor();
-        loadFiles();
-      } else {
-        showMsg(false, escapeHtml(data2.message || '删除失败'));
+    /**
+     * 页面启动入口：GET /api/sites/:用户名/:站名（真实接口）取站点详情，填页头摘要、站点设置表单，
+     * 再按 kind 决定显示「单页 HTML 编辑器」还是「多页文件列表」。
+     * 地址里没有站名时只提示、不发请求；接口返回 !ok 时也只提示，此时 this.site 仍是 null
+     * ——会写 site 的几个按钮（保存设置 / 保存单页 HTML / 上传文件）都在各自 hidden 的区块里，
+     * 只有本方法成功时才会显示出来，所以点不到、不会踩到 null。
+     * 本方法没有 try/catch，网络异常会变成未处理的 rejection，页面停在空白面板上。
+     */
+    async loadSite() {
+      if (!this.siteName) {
+        this.showMsg(false, '地址不对，缺少站点名。去 <a href="/account">个人中心</a> 挑一个站点。');
+        return;
       }
-    });
-    actionCell.appendChild(delBtn);
 
-    row.appendChild(actionCell);
-    body.appendChild(row);
-  });
-}
+      // 先拿到自己的用户名，拼出 /api/sites/<用户名>/<站名>
+      const me = await (await fetch('/api/me')).json();
+      const username = me?.user?.username;
+      if (!username) {
+        this.showMsg(false, '先登录再来编辑。');
+        return;
+      }
+      this.apiBase = '/api/sites/' + encodeURIComponent(username) + '/' + encodeURIComponent(this.siteName);
 
-// ---------------------------------------------------------------- 多页：文本文件编辑
+      const res = await fetch(this.apiBase);
+      const data = await res.json();
 
-/**
- * 关闭多页站的文件编辑器：把 editingPath 置回 null 并隐藏面板。
- * 置 null 是关键——「保存文件」按钮会先看 editingPath，为 null 时直接返回，
- * 不会把编辑器里的内容误写回上一个文件。
- */
-function closeFileEditor() {
-  editingPath = null;
-  document.getElementById('fileEditorSection').hidden = true;
-}
+      if (!data.ok) {
+        this.showMsg(false, this.escapeHtml(data.message || '加载失败'));
+        return;
+      }
 
-/**
- * 打开多页站某个文件的在线编辑器：GET /api/sites/:用户名/:站名/files/content（真实接口）取内容填进 textarea，
- * 并把面板滚进视野。路径读不到、或服务端标记 data.binary 时只提示、不改状态（编辑器不打开）。
- * 只有成功后才写全局 editingPath ——「保存文件」用它拼 URL，所以它等价于「当前在编辑哪个文件」。
- */
-async function openFileEditor(filePath) {
-  const res = await fetch(
-    API_BASE + '/files/content?path='
-    + encodeURIComponent(filePath),
-  );
-  const data = await res.json();
+      this.site = data.site;
+      const site = this.site;
 
-  if (!data.ok) {
-    showMsg(false, escapeHtml(data.message || '读取失败'));
-    return;
-  }
-  if (data.binary) {
-    showMsg(false, '这是二进制文件，不能在线编辑，用「添加 / 覆盖文件」替换它。');
-    return;
-  }
+      const kind = site.kind === 'multi'
+        ? '多页站点 · ' + site.fileCount + ' 个文件'
+        : '单页站点';
+      const status = site.status === 'active' ? '正常' : '已下线';
+      const tagText = site.tagLabel ? ' · ' + this.escapeHtml(site.tagLabel) : '';
+      document.getElementById('siteMeta').innerHTML =
+        kind + tagText + ' · ' + status + ' · ' + this.fmtSize(site.size)
+        + ' · <a href="' + site.url + '/" target="_blank" rel="noopener">访问站点</a>';
 
-  editingPath = filePath;
-  document.getElementById('editingPath').textContent = filePath;
-  document.getElementById('fileEditor').value = data.content;
-  document.getElementById('fileEditorSection').hidden = false;
-  document.getElementById('fileEditorSection').scrollIntoView({ behavior: 'smooth' });
-}
+      document.getElementById('singleSection').hidden = site.kind !== 'single';
+      document.getElementById('multiSection').hidden = site.kind !== 'multi';
+      document.getElementById('addFileHint').textContent = data.limits
+        ? '单文件 ≤ ' + this.mbLabel(data.limits.fileBytes) + '；同名文件会被覆盖'
+        : '单文件有上限；同名文件会被覆盖';
 
-document.getElementById('fileSave').addEventListener('click', async (e) => {
-  if (!editingPath) return;
-  const button = e.target;
-  button.disabled = true;
+      this.fillMetaForm(data.tags);
+      this.fillMetaValues(site);
+      this.renderCoverPreview();
+      document.getElementById('metaSection').hidden = false;
 
-  try {
-    const res = await fetch(
-      API_BASE + '/files?path='
-      + encodeURIComponent(editingPath),
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/octet-stream' },
-        body: document.getElementById('fileEditor').value,
-      },
-    );
-    const data = await res.json();
-    if (data.ok) {
-      showMsg(true, '已保存 ' + escapeHtml(editingPath) + '（' + fmtSize(data.size) + '）');
-      loadFiles();
-    } else {
-      showMsg(false, escapeHtml(data.message || '保存失败'));
+      if (site.kind === 'single') {
+        document.getElementById('htmlEditor').value = site.html;
+      } else {
+        this.loadFiles();
+      }
     }
-  } catch (err) {
-    showMsg(false, '网络出问题了：' + escapeHtml(err.message));
-  } finally {
-    button.disabled = false;
-  }
-});
 
-document.getElementById('fileCancel').addEventListener('click', closeFileEditor);
+    // ---------------------------------------------------------------- 站点设置
 
-// ---------------------------------------------------------------- 多页：添加/覆盖文件
+    /**
+     * 用服务端随详情一起返回的标签表（data.tags，即 lib/sites.js 的 SITE_TAGS）重建「内容标签」下拉框，
+     * 最前面固定加一个值为空串的「未设置」——空串就是清除标签，服务端允许。
+     * 每次调用都清空重建，不保留旧选中值（选中值紧接着由 fillMetaValues 回填）。
+     */
+    fillMetaForm(tags) {
+      const select = document.getElementById('metaTag');
+      select.textContent = '';
 
-const addFile = document.getElementById('addFile');
-const addPick = document.getElementById('addPick');
-const addText = document.getElementById('addText');
-const addSubmit = document.getElementById('addSubmit');
+      const none = document.createElement('option');
+      none.value = '';
+      none.textContent = '未设置';
+      select.appendChild(none);
 
-addPick.addEventListener('click', () => addFile.click());
-addFile.addEventListener('change', () => {
-  const file = addFile.files[0];
-  if (file) {
-    addText.textContent = file.name;
-    addSubmit.disabled = false;
-  } else {
-    addText.textContent = '以文件自身的名字存入站点根目录';
-    addSubmit.disabled = true;
-  }
-});
-
-addSubmit.addEventListener('click', async () => {
-  const file = addFile.files[0];
-  if (!file) return;
-
-  addSubmit.disabled = true;
-
-  try {
-    const res = await fetch(
-      API_BASE + '/files?path='
-      + encodeURIComponent(file.name),
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/octet-stream' },
-        body: await file.arrayBuffer(),
-      },
-    );
-    const data = await res.json();
-    if (data.ok) {
-      showMsg(true, '已上传 ' + escapeHtml(file.name));
-      addFile.value = '';
-      addText.textContent = '以文件自身的名字存入站点根目录';
-      addSubmit.disabled = true;
-      loadFiles();
-    } else {
-      showMsg(false, escapeHtml(data.message || '上传失败'));
+      (tags || []).forEach((t) => {
+        const opt = document.createElement('option');
+        opt.value = t.key;
+        opt.textContent = t.label;
+        select.appendChild(opt);
+      });
     }
-  } catch (err) {
-    showMsg(false, '网络出问题了：' + escapeHtml(err.message));
-  } finally {
-    addSubmit.disabled = false;
+
+    /**
+     * 把站点详情里的 title / description / tag 回填到「站点设置」表单，没有的值就填空串。
+     * 只写值、不做校验：标签白名单在服务端（isValidSiteTag），存不进库的标签不会出现在下拉框里。
+     */
+    fillMetaValues(s) {
+      document.getElementById('metaTitle').value = s.title || '';
+      document.getElementById('metaDesc').value = s.description || '';
+      document.getElementById('metaTag').value = s.tag || '';
+    }
+
+    async saveMeta(e) {
+      const button = e.target;
+      button.disabled = true;
+
+      try {
+        const res = await fetch(this.apiBase + '/meta', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            title: document.getElementById('metaTitle').value,
+            description: document.getElementById('metaDesc').value,
+            tag: document.getElementById('metaTag').value,
+          }),
+        });
+        const data = await res.json();
+        if (data.ok) {
+          this.site.title = data.title;
+          this.site.description = data.description;
+          this.site.tag = data.tag;
+          this.site.tagLabel = data.tagLabel;
+          this.showMsg(true, '站点设置已保存');
+        } else {
+          this.showMsg(false, this.escapeHtml(data.message || '保存失败'));
+        }
+      } catch (err) {
+        this.showMsg(false, '网络出问题了：' + this.escapeHtml(err.message));
+      } finally {
+        button.disabled = false;
+      }
+    }
+
+    // ---------------------------------------------------------------- 卡片封面
+
+    /** 释放本地 blob 预览地址，避免换图几次就攒下几个不回收的 objectURL。 */
+    dropLocalPreview() {
+      if (this.localPreview) {
+        URL.revokeObjectURL(this.localPreview);
+        this.localPreview = '';
+      }
+    }
+
+    /**
+     * 判断选中的文件能不能当封面：先看扩展名，扩展名认不出再退回 MIME。
+     * 认得出返回 mime，认不出返回 null（调用方据此提示并复位）。
+     */
+    coverAcceptedMime(file) {
+      const ext = String(file.name || '').split('.').pop().toLowerCase();
+      if (this.COVER_EXT_MIME[ext]) return this.COVER_EXT_MIME[ext];
+      return this.COVER_MIMES.includes(file.type) ? file.type : null;
+    }
+
+    /**
+     * 读封面接口的响应。平台接口失败也是 JSON（带 message），直接用；
+     * 不是 JSON 时（路由还没上线、网关 / 代理回了个 HTML 错误页）按状态码说人话，
+     * 别把服务端的真实错误吞成一句「网络出问题了」。
+     */
+    async readCoverReply(res, fallback) {
+      let data = null;
+      try { data = JSON.parse(await res.text()); } catch { /* 不是 JSON，走下面的状态码分支 */ }
+      if (data && typeof data === 'object') return data;
+
+      const reasons = {
+        400: '只支持 png / jpg / webp / gif 图片',
+        401: '登录状态过期了，刷新页面重新登录',
+        403: '只能改自己的站点',
+        404: '封面接口不存在，服务端可能还没更新',
+        413: '图片太大了，最大 2 MB',
+      };
+      const reason = reasons[res.status]
+        || (res.status >= 500 ? '服务端出错了，稍后再试'
+          : res.ok ? '服务端返回的不是接口数据，可能还没更新到这一版' : fallback);
+      return { ok: false, message: reason + '（HTTP ' + res.status + '）' };
+    }
+
+    /** 用本地 blob 预览选中的文件（还没上传时先看看效果）；旧的 blob 地址先释放掉。 */
+    showLocalPreview(file) {
+      this.dropLocalPreview();
+      this.localPreview = URL.createObjectURL(file);
+      this.coverPreview.src = this.localPreview;
+      this.coverPreview.hidden = false;
+    }
+
+    /**
+     * 按服务端真实状态刷新封面预览：有自定义封面就显示（URL 加时间戳防缓存），
+     * 同时亮出「移除封面」；没有就藏起预览图和移除按钮。
+     * this.apiBase 要到 loadSite() 成功之后才有值，没值时不拼地址（避免拼出 /cover 这种错地址）。
+     */
+    renderCoverPreview() {
+      this.dropLocalPreview();
+      if (this.site && this.site.hasCover && this.apiBase) {
+        this.coverPreview.src = this.apiBase + '/cover?v=' + Date.now();
+        this.coverPreview.hidden = false;
+        this.coverRemove.hidden = false;
+      } else {
+        this.coverPreview.hidden = true;
+        this.coverPreview.removeAttribute('src');
+        this.coverRemove.hidden = true;
+      }
+    }
+
+    /**
+     * 预览跟着「当前状态」走：手上还攥着待上传的文件就预览它，
+     * 没有文件（没选 / 已传成功）就回落到服务端真实封面。
+     */
+    syncCoverPreview() {
+      const file = this.coverFile.files[0];
+      if (file) this.showLocalPreview(file);
+      else this.renderCoverPreview();
+    }
+
+    changeCoverFile() {
+      this.coverSave.disabled = !this.coverFile.files[0];
+      this.syncCoverPreview();
+    }
+
+    /** 本地预检没过：清空选择、复位上传按钮，回到服务端真实状态。 */
+    resetCoverPick(html) {
+      this.showMsg(false, html);
+      this.coverFile.value = '';
+      this.coverSave.disabled = true;
+      this.renderCoverPreview();
+    }
+
+    async saveCover() {
+      const file = this.coverFile.files[0];
+      if (!file) return;
+
+      const mime = this.coverAcceptedMime(file);
+      if (!mime) {
+        this.resetCoverPick('只支持 png / jpg / webp / gif 图片，换一张试试。');
+        return;
+      }
+      if (file.size > this.COVER_MAX_BYTES) {
+        this.resetCoverPick('图片太大了（' + this.fmtSize(file.size) + '），最大 2 MB。');
+        return;
+      }
+
+      this.coverSave.disabled = true;
+      let ok = false;
+      try {
+        // 原始字节直接 PUT，服务端按文件头嗅探类型，不信任 Content-Type
+        const res = await fetch(this.apiBase + '/cover', {
+          method: 'PUT',
+          headers: { 'Content-Type': mime },
+          body: file,
+        });
+        const data = await this.readCoverReply(res, '上传失败');
+        if (data.ok) {
+          ok = true;
+          this.site.hasCover = true;
+          this.coverFile.value = '';
+          this.showMsg(true, '封面已更新（' + this.fmtSize(data.size) + '），去广场或主页看卡片效果');
+        } else {
+          this.showMsg(false, this.escapeHtml(data.message || '上传失败'));
+        }
+      } catch (err) {
+        this.showMsg(false, '网络出问题了：' + this.escapeHtml(err.message));
+      } finally {
+        // 成功后没有待上传文件、保持禁用；失败允许直接重试
+        this.coverSave.disabled = ok;
+        this.syncCoverPreview();
+      }
+    }
+
+    async removeCover() {
+      if (!confirm('确定移除自定义封面？移除后卡片显示站点顶部的实时画面。')) return;
+      this.coverRemove.disabled = true;
+      try {
+        const res = await fetch(this.apiBase + '/cover', { method: 'DELETE' });
+        const data = await this.readCoverReply(res, '移除失败');
+        if (data.ok) {
+          this.site.hasCover = false;
+          // 移除后手上待上传的图也不再连着「旧封面」，一并清掉，预览回落到没有封面
+          this.coverFile.value = '';
+          this.coverSave.disabled = true;
+          this.showMsg(true, '已移除自定义封面');
+        } else {
+          this.showMsg(false, this.escapeHtml(data.message || '移除失败'));
+        }
+      } catch (err) {
+        this.showMsg(false, '网络出问题了：' + this.escapeHtml(err.message));
+      } finally {
+        this.coverRemove.disabled = false;
+        this.renderCoverPreview();
+      }
+    }
+
+    // ---------------------------------------------------------------- 单页保存
+
+    async saveHtml(e) {
+      const button = e.target;
+      button.disabled = true;
+
+      try {
+        const res = await fetch(this.apiBase, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ html: document.getElementById('htmlEditor').value }),
+        });
+        const data = await res.json();
+        if (data.ok) {
+          this.showMsg(true, '已保存（' + this.fmtSize(data.size) + '）。<a href="' + this.site.url
+            + '/" target="_blank" rel="noopener">查看效果</a>');
+        } else {
+          this.showMsg(false, this.escapeHtml(data.message || '保存失败'));
+        }
+      } catch (err) {
+        this.showMsg(false, '网络出问题了：' + this.escapeHtml(err.message));
+      } finally {
+        button.disabled = false;
+      }
+    }
+
+    // ---------------------------------------------------------------- 多页：文件列表
+
+    /**
+     * GET /api/sites/:用户名/:站名/files（真实接口）拉多页站的文件列表，重建成表格：
+     * 每行是路径 / 大小 / 更新时间，加上现挂的「编辑」和「删除」按钮。
+     * 列表为空时插一行 colSpan=4 的「还没有文件」占位；删除要先 confirm，成功后重新调本方法刷新。
+     * 没有 try/catch，网络异常会变成未处理的 rejection。
+     */
+    async loadFiles() {
+      const res = await fetch(this.apiBase + '/files');
+      const data = await res.json();
+      if (!data.ok) {
+        this.showMsg(false, this.escapeHtml(data.message || '文件列表加载失败'));
+        return;
+      }
+
+      const body = document.getElementById('fileBody');
+      body.textContent = '';
+
+      if (data.files.length === 0) {
+        const row = document.createElement('tr');
+        const cell = document.createElement('td');
+        cell.colSpan = 4;
+        cell.className = 'empty';
+        cell.textContent = '还没有文件';
+        row.appendChild(cell);
+        body.appendChild(row);
+        return;
+      }
+
+      data.files.forEach((file) => {
+        const row = document.createElement('tr');
+
+        const pathCell = document.createElement('td');
+        pathCell.className = 'wrap';
+        pathCell.textContent = file.path;
+        row.appendChild(pathCell);
+
+        const sizeCell = document.createElement('td');
+        sizeCell.textContent = this.fmtSize(file.size);
+        row.appendChild(sizeCell);
+
+        const timeCell = document.createElement('td');
+        timeCell.textContent = new Date(file.updated_at).toLocaleString('zh-CN');
+        row.appendChild(timeCell);
+
+        const actionCell = document.createElement('td');
+        actionCell.className = 'actions';
+
+        const editBtn = document.createElement('button');
+        editBtn.type = 'button';
+        editBtn.className = 'ghost tiny';
+        editBtn.textContent = '编辑';
+        editBtn.addEventListener('click', () => this.openFileEditor(file.path));
+        actionCell.appendChild(editBtn);
+
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'danger tiny';
+        delBtn.textContent = '删除';
+        delBtn.addEventListener('click', async () => {
+          if (!confirm('确定删除 ' + file.path + ' ？')) return;
+          const res2 = await fetch(
+            this.apiBase + '/files?path='
+            + encodeURIComponent(file.path),
+            { method: 'DELETE' },
+          );
+          const data2 = await res2.json();
+          if (data2.ok) {
+            if (this.editingPath === file.path) this.closeFileEditor();
+            this.loadFiles();
+          } else {
+            this.showMsg(false, this.escapeHtml(data2.message || '删除失败'));
+          }
+        });
+        actionCell.appendChild(delBtn);
+
+        row.appendChild(actionCell);
+        body.appendChild(row);
+      });
+    }
+
+    // ---------------------------------------------------------------- 多页：文本文件编辑
+
+    /**
+     * 关闭多页站的文件编辑器：把 editingPath 置回 null 并隐藏面板。
+     * 置 null 是关键——「保存文件」按钮会先看 editingPath，为 null 时直接返回，
+     * 不会把编辑器里的内容误写回上一个文件。
+     */
+    closeFileEditor() {
+      this.editingPath = null;
+      document.getElementById('fileEditorSection').hidden = true;
+    }
+
+    /**
+     * 打开多页站某个文件的在线编辑器：GET /api/sites/:用户名/:站名/files/content（真实接口）取内容填进 textarea，
+     * 并把面板滚进视野。路径读不到、或服务端标记 data.binary 时只提示、不改状态（编辑器不打开）。
+     * 只有成功后才写 this.editingPath ——「保存文件」用它拼 URL，所以它等价于「当前在编辑哪个文件」。
+     */
+    async openFileEditor(filePath) {
+      const res = await fetch(
+        this.apiBase + '/files/content?path='
+        + encodeURIComponent(filePath),
+      );
+      const data = await res.json();
+
+      if (!data.ok) {
+        this.showMsg(false, this.escapeHtml(data.message || '读取失败'));
+        return;
+      }
+      if (data.binary) {
+        this.showMsg(false, '这是二进制文件，不能在线编辑，用「添加 / 覆盖文件」替换它。');
+        return;
+      }
+
+      this.editingPath = filePath;
+      document.getElementById('editingPath').textContent = filePath;
+      document.getElementById('fileEditor').value = data.content;
+      document.getElementById('fileEditorSection').hidden = false;
+      document.getElementById('fileEditorSection').scrollIntoView({ behavior: 'smooth' });
+    }
+
+    async saveFile(e) {
+      if (!this.editingPath) return;
+      const button = e.target;
+      button.disabled = true;
+
+      try {
+        const res = await fetch(
+          this.apiBase + '/files?path='
+          + encodeURIComponent(this.editingPath),
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/octet-stream' },
+            body: document.getElementById('fileEditor').value,
+          },
+        );
+        const data = await res.json();
+        if (data.ok) {
+          this.showMsg(true, '已保存 ' + this.escapeHtml(this.editingPath) + '（' + this.fmtSize(data.size) + '）');
+          this.loadFiles();
+        } else {
+          this.showMsg(false, this.escapeHtml(data.message || '保存失败'));
+        }
+      } catch (err) {
+        this.showMsg(false, '网络出问题了：' + this.escapeHtml(err.message));
+      } finally {
+        button.disabled = false;
+      }
+    }
+
+    // ---------------------------------------------------------------- 多页：添加/覆盖文件
+
+    changeAddFile() {
+      const file = this.addFile.files[0];
+      if (file) {
+        this.addText.textContent = file.name;
+        this.addSubmit.disabled = false;
+      } else {
+        this.addText.textContent = '以文件自身的名字存入站点根目录';
+        this.addSubmit.disabled = true;
+      }
+    }
+
+    async submitAddFile() {
+      const file = this.addFile.files[0];
+      if (!file) return;
+
+      this.addSubmit.disabled = true;
+
+      try {
+        const res = await fetch(
+          this.apiBase + '/files?path='
+          + encodeURIComponent(file.name),
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/octet-stream' },
+            body: await file.arrayBuffer(),
+          },
+        );
+        const data = await res.json();
+        if (data.ok) {
+          this.showMsg(true, '已上传 ' + this.escapeHtml(file.name));
+          this.addFile.value = '';
+          this.addText.textContent = '以文件自身的名字存入站点根目录';
+          this.addSubmit.disabled = true;
+          this.loadFiles();
+        } else {
+          this.showMsg(false, this.escapeHtml(data.message || '上传失败'));
+        }
+      } catch (err) {
+        this.showMsg(false, '网络出问题了：' + this.escapeHtml(err.message));
+      } finally {
+        this.addSubmit.disabled = false;
+      }
+    }
   }
-});
 
-// ---------------------------------------------------------------- 启动
+  // ---------------------------------------------------------------- 启动
 
-loadSite();
+  new SiteEditorPage().init();
+})();
 </script>
 </body>
 </html>

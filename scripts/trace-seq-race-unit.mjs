@@ -1,6 +1,6 @@
 // 精确复现真实竞态：appendEvents 是 async，内部有 await db。
 // 关键：eventSeq 的更新发生在 **await 之后**，而 pushEvents 在 await 之后再被调用。
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 
 // 用真实的 appendEvents 逻辑（从 task.js 抽取核心行为），配一个慢速 sink
 const TASK_SRC = readFileSync(new URL('../lib/agent/task.js', import.meta.url), 'utf8');
@@ -104,10 +104,19 @@ console.log('\n[4] 源码检查（剥掉注释后再匹配）');
 const stripped = TASK_SRC.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
 ok('task.js 使用 INSERT IGNORE', /INSERT IGNORE INTO agent_task_events/.test(stripped));
 
-const SRV = readFileSync(new URL('../server.js', import.meta.url), 'utf8');
+// 事件排序已从 server.js 拆进 lib/http/（AgentController 等），拼接两处源码一起检查。
+// 读取失败直接抛错，不静默跳过 —— 文件搬走后这里必须跟着失败，提醒更新检查位置。
+const HTTP_DIR = new URL('../lib/http/', import.meta.url);
+const SRV = [
+  readFileSync(new URL('../server.js', import.meta.url), 'utf8'),
+  ...readdirSync(HTTP_DIR)
+    .filter((name) => name.endsWith('.js'))
+    .sort()
+    .map((name) => readFileSync(new URL(name, HTTP_DIR), 'utf8')),
+].join('\n');
 const srvCode = SRV.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
-ok('server.js 与 seq 相关的 .then 已消失', !/\.then\(\s*\(?next\)?\s*=>/.test(srvCode));
-ok('server.js 同步预留 seq', /eventSeq\s*=\s*startSeq\s*\+/.test(srvCode));
+ok('server.js + lib/http/*.js 与 seq 相关的 .then 已消失', !/\.then\(\s*\(?next\)?\s*=>/.test(srvCode));
+ok('server.js + lib/http/*.js 同步预留 seq', /eventSeq\s*=\s*startSeq\s*\+/.test(srvCode));
 
 console.log(`\n${'='.repeat(50)}`);
 console.log(`通过 ${pass}  失败 ${fail}`);

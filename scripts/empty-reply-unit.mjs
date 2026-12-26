@@ -12,7 +12,7 @@
 //     · loop.js 找 _getType() === 'ai' → 找不到 → 报「没有返回正文」
 //
 // 这里覆盖三层：SSE 注入、chunk 归一化、消息挑选。
-import { injectReasoningContent } from '../lib/agent/reasoning-fetch.js';
+import { reasoningFetch } from '../lib/agent/reasoning-fetch.js';
 
 let pass = 0;
 let fail = 0;
@@ -27,31 +27,31 @@ const ok = (name, cond, detail = '') => {
 console.log('\n[1] SSE 注入补 role');
 
 const frameNoRole = 'data: {"choices":[{"index":0,"delta":{"content":"hi"}}]}\n';
-const out1 = injectReasoningContent(frameNoRole);
+const out1 = reasoningFetch.injectReasoningContent(frameNoRole);
 const parsed1 = JSON.parse(out1.replace(/^data:\s*/, '').trim());
 ok('缺 role 的帧被补上 assistant', parsed1.choices[0].delta.role === 'assistant', JSON.stringify(parsed1.choices[0].delta));
 
 const frameEmpty = 'data: {"choices":[{"index":0,"delta":{}}]}\n';
-const out2 = injectReasoningContent(frameEmpty);
+const out2 = reasoningFetch.injectReasoningContent(frameEmpty);
 const parsed2 = JSON.parse(out2.replace(/^data:\s*/, '').trim());
 ok('空 delta 也被补上 assistant', parsed2.choices[0].delta.role === 'assistant', JSON.stringify(parsed2.choices[0].delta));
 
 const frameWithRole = 'data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"x"}}]}\n';
-const out3 = injectReasoningContent(frameWithRole);
+const out3 = reasoningFetch.injectReasoningContent(frameWithRole);
 const parsed3 = JSON.parse(out3.replace(/^data:\s*/, '').trim());
 ok('已有 role 不被改动', parsed3.choices[0].delta.role === 'assistant');
 
 const frameReasoning = 'data: {"choices":[{"index":0,"delta":{"reasoning":"想"}}]}\n';
-const out4 = injectReasoningContent(frameReasoning);
+const out4 = reasoningFetch.injectReasoningContent(frameReasoning);
 const parsed4 = JSON.parse(out4.replace(/^data:\s*/, '').trim());
 ok('reasoning 被补成 reasoning_content', parsed4.choices[0].delta.reasoning_content === '想');
 ok('reasoning 同时补了 role', parsed4.choices[0].delta.role === 'assistant');
 
 const nonJson = 'data: [not json]\n';
-ok('无法解析的行原样返回', injectReasoningContent(nonJson) === nonJson);
+ok('无法解析的行原样返回', reasoningFetch.injectReasoningContent(nonJson) === nonJson);
 
 const noData = 'event: ping\n';
-ok('非 data 行原样返回', injectReasoningContent(noData) === noData);
+ok('非 data 行原样返回', reasoningFetch.injectReasoningContent(noData) === noData);
 
 /* ================================================================
    2. 消息挑选：generic 也算 assistant 回复
