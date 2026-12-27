@@ -4,7 +4,7 @@
 |---|---|
 | `make-packaging-env.mjs` | 生成本次演示包专用的密钥材料：`MODEL_SECRET`、模型 key 的密文、演示账号口令哈希。写到 `deploy/packaging.env`（已在 .gitignore 里） |
 | `export-demo-data.sh` | 从生产库导出「表结构 + 少量用户/站点」的小体积 dump，清洗掉真实邮箱、锁定演示账号口令。产物放到 `deploy/initdb/01-demo.sql.gz` |
-| `make-bundle.mjs` | 生成 `dist/minepage-<版本>/`：源码 + 容器文件 + deploy 脚本 + 演示数据 + 已填好的 `.env` + `开始这里.md`，并把找到的 `minepage-image*.tar.gz` 一起带进去 |
+| `make-bundle.mjs` | 生成 `dist/minepage-<版本>/`：源码 + 容器文件 + deploy 脚本 + 演示数据 + 已填好的 `.env` + `README.md`，并把找到的 `minepage-image*.tar.gz` 一起带进去 |
 | `dump-env-key.mjs` | 从 `packaging.env` 里取某个键写到纯 ASCII 文件（PowerShell 5.1 读 UTF-8 中文会把换行吃掉，用它取密钥最稳） |
 
 ## 为什么需要它

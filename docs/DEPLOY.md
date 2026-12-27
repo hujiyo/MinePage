@@ -151,7 +151,7 @@ minepage/
 ├─ deploy/                   # 脚本 + initdb/01-demo.sql.gz
 ├─ lib/ public/ server.js package.json package-lock.json
 ├─ docs/DEPLOY.md
-├─ 开始这里.md               # 给收包的人看的快速上手
+├─ README.md                 # 包的入口：快速开始、账号、常见问题
 └─ .env                      # 预生成好（含随机口令 + 配套 MODEL_SECRET）
 ```
 

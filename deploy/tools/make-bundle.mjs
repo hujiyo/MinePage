@@ -91,6 +91,11 @@ function copy(rel) {
 
 fs.rmSync(outDir, { recursive: true, force: true });
 fs.mkdirSync(outDir, { recursive: true });
+// Windows 上 rmSync 偶尔留下降级残留（文件被占用 / 中文路径），这里再清一遍旧说明文件
+for (const legacy of ['开始这里.md', '使用说明.md']) {
+  const p = path.join(outDir, legacy);
+  if (fs.existsSync(p)) fs.rmSync(p, { force: true });
+}
 
 for (const file of ['server.js', 'package.json', 'package-lock.json', 'Dockerfile', '.dockerignore', 'docker-compose.yml']) {
   copy(file);
@@ -138,53 +143,81 @@ for (const [key, value] of Object.entries(values)) {
 }
 fs.writeFileSync(path.join(outDir, '.env'), envText, { mode: 0o600 });
 
-// ---------------------------------------------------------------- 3. 说明
+// ---------------------------------------------------------------- 3. 说明文档
+// 包根目录放一份 README.md（收包的人第一眼看到的就是它），
+// 详细部署手册仍旧在 docs/DEPLOY.md —— README 只做入口和快速开始，不堆细节。
 const hasImage = fs.readdirSync(outDir).some((f) => /^minepage-image.*\.tar/.test(f));
-const readme = `# MinePage ${version} · 一键部署包
+const readme = `# MinePage ${version}
 
-这个文件夹里的东西可以直接发给别人：对方装好 Docker Desktop，双击
-\`deploy\\一键启动.cmd\`（Windows）或跑 \`./deploy/deploy.sh\`（Linux/macOS），
-等一两分钟就能在浏览器打开 http://localhost:${values.APP_PORT}。
+极简个人 page 托管 + 社区平台：注册后上传一个 HTML，就能通过
+\`/qwq/<用户名>/<站名>\` 访问；首页是社区发现流，管理员在 \`/admin\` 管用户和页面。
+智能体可以在站点工作台里直接改页面（多轮对话 + 工具调用）。
 
-## 里面有什么
+**这是一个可以直接运行的部署包**：自带数据库、演示数据和智能体模型配置，
+装好 Docker Desktop 后双击一个脚本就能打开完整站点。
+
+## 快速开始
+
+前置条件只有一个：**能跑起来的 Docker Desktop**（Windows 安装时勾选 WSL2 后端），
+装完启动它，等托盘图标变绿。
+
+### Windows
+
+1. 双击 \`deploy\\一键启动.cmd\`；
+2. 等 1–2 分钟（首次要初始化数据库并导入演示数据）；
+3. 浏览器打开 <http://localhost:${values.APP_PORT}>。
+
+### Linux / macOS
+
+\`\`\`bash
+./deploy/deploy.sh
+\`\`\`
+
+脚本会依次：准备配置 → 载入镜像 → 起容器 → 轮询 \`/healthz\` 确认真的能访问 →
+打印网址和账号。
+
+## 账号
+
+| 账号 | 口令 | 用途 |
+|---|---|---|
+| \`${values.ADMIN_USERNAME}\` | \`${values.ADMIN_PASSWORD}\` | 管理员，进 \`/admin\` |
+| \`demo\` | \`demo1234\` | 普通用户，看「新用户」视角 |
+
+数据库里已经预置了 29 个用户和 36 个公开站点（登录会话、聊天记录、收藏历史都是空的），
+所以首页一打开就有内容，像是"平台上已经有别人在用"。
+
+## 包内文件
 
 | 路径 | 说明 |
 |---|---|
-| \`.env\` | 已经填好的部署配置（数据库口令、管理员口令、模型主密钥）**别公开外发** |
-| \`deploy/initdb/01-demo.sql.gz\` | 演示数据：29 个预置用户 + 36 个站点 + 一条带密文 key 的模型配置 |
-| \`deploy/deploy.ps1\` / \`deploy.sh\` | 一键启动脚本（生成配置 → 起容器 → 等健康 → 打印账号） |
+| \`.env\` | 已填好的部署配置（数据库口令、管理员口令、模型主密钥）**别对外公开** |
+| \`minepage-image.tar.gz\` | ${hasImage ? '两个镜像（应用 + MySQL 8），已含在包内，不需联网拉镜像' : '未包含：构建时需要联网拉 node / mysql 镜像'} |
+| \`deploy/initdb/01-demo.sql.gz\` | 演示数据，只在数据卷为空（第一次启动）时导入 |
+| \`deploy/deploy.ps1\` / \`deploy.sh\` / \`一键启动.cmd\` | 一键启动、停止、看日志 |
 | \`deploy/backup.sh\` / \`restore.sh\` | 备份 / 恢复数据库 |
-| \`docs/DEPLOY.md\` | 完整部署说明、常见问题、离线出包方法 |
-| \`minepage-image.tar.gz\` | ${hasImage ? '**已包含**：两个镜像（应用 + MySQL），对方不需要联网拉镜像' : '**未包含**：构建时需要联网拉 node / mysql 镜像'} |
+| \`Dockerfile\` / \`docker-compose.yml\` / \`lib\` / \`public\` / \`server.js\` | 完整源码，需要重建镜像时用 |
+| \`docs/DEPLOY.md\` | 详细部署手册：命令、常见问题、离线出包 |
 
-## 怎么用
+## 常用命令
 
-1. 装 Docker Desktop（Windows 勾选 WSL2 后端），启动它，等托盘图标变绿；
-2. 双击 \`deploy\\一键启动.cmd\`；
-3. 脚本跑完会打印：
-
-\`\`\`
-网址      http://localhost:${values.APP_PORT}
-管理后台  http://localhost:${values.APP_PORT}/admin
-管理员    ${values.ADMIN_USERNAME} / ${values.ADMIN_PASSWORD}
+\`\`\`bash
+docker compose ps            # 看容器状态
+docker compose logs -f app   # 应用日志（没配 SMTP 时，注册验证码打印在这里）
+docker compose down          # 停止，数据保留
+docker compose down -v       # 停止并清空数据（慎用）
 \`\`\`
 
-演示时会用到的账号：
+## 常见问题
 
-| 账号 | 口令 | 说明 |
-|---|---|---|
-| ${values.ADMIN_USERNAME} | ${values.ADMIN_PASSWORD} | 管理员，进 /admin |
-| demo | demo1234 | 普通用户，看「新用户」视角 |
+- **端口 3000 被占用**：\`$env:APP_PORT=13000; .\\deploy\\deploy.ps1\`（Linux：\`APP_PORT=13000 ./deploy/deploy.sh\`）
+- **想恢复成初始演示数据**：\`deploy\\deploy.ps1 -Reset\`（会删掉数据卷）
+- **agent 提示"没有配置 API Key"**：\`.env\` 里的 \`MODEL_SECRET\` 被换过了。
+  它和演示数据里加密的模型 key 是一对，换掉就解不开；改回去或登录后台重填 key。
+- **路径别太深或有中文**：Docker Desktop 对中文深层路径偶发不友好，放到 \`D:\\minepage\` 这种短路径最稳。
 
-## 注意
-
-- \`.env\` 里的 \`MODEL_SECRET\` 和演示数据里加密的模型 key 是**一对**，
-  换了它，agent 会提示「没有配置 API Key」。
-- 演示数据只在**数据卷为空**时导入；想重来：\`deploy\\deploy.ps1 -Reset\`。
-- 路径尽量放短一点（例如 \`D:\\minepage\`），Docker Desktop 对中文深层路径偶发不友好。
-- 端口 3000 被占用时：\`$env:APP_PORT=13000; .\\deploy\\deploy.ps1\`。
+更多内容见 [docs/DEPLOY.md](docs/DEPLOY.md)。
 `;
-fs.writeFileSync(path.join(outDir, '开始这里.md'), readme);
+fs.writeFileSync(path.join(outDir, 'README.md'), readme);
 
 // ---------------------------------------------------------------- 4. 汇报
 function dirSize(dir) {
