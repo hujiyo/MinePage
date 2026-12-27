@@ -30,6 +30,7 @@ deploy/initdb
 docs
 scripts
 dist
+minepage-image*.tar.gz
 *.md
 start.cmd
 import-templates.mjs

@@ -135,9 +135,13 @@ docker compose exec -T db mysqldump -uroot -p<ROOT_PWM> --single-transaction min
 ```bash
 docker compose build
 docker save minepage:0.1.0 mysql:8.4 | gzip > minepage-image.tar.gz
+
+# 生成 dist/minepage-0.1.0/ 整个文件夹（源码 + 脚本 + 演示数据 + 已填好的 .env）
+# 上面那个 minepage-image.tar.gz 放在仓库根或 deploy/ 下，会被自动带进去
+node deploy/tools/make-bundle.mjs
 ```
 
-把这几样打成一个 zip：
+生成出来的目录结构：
 
 ```
 minepage/
@@ -146,7 +150,9 @@ minepage/
 ├─ Dockerfile                # 保留，万一要重建
 ├─ deploy/                   # 脚本 + initdb/01-demo.sql.gz
 ├─ lib/ public/ server.js package.json package-lock.json
-└─ .env                      # 预生成好（含随机口令）
+├─ docs/DEPLOY.md
+├─ 开始这里.md               # 给收包的人看的快速上手
+└─ .env                      # 预生成好（含随机口令 + 配套 MODEL_SECRET）
 ```
 
 接收方只要：装 Docker Desktop → 双击 `deploy\一键启动.cmd`。
