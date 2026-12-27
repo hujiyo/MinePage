@@ -13,3 +13,16 @@ start.cmd
 # 本地环境变量：模型 Key、数据库密码都在里面，绝不进仓库
 .env
 .env.local
+
+# 打包用的密钥材料（MODEL_SECRET / 模型 key 密文 / 演示账号哈希），绝不进仓库
+deploy/packaging.env
+
+# 演示数据 dump（几十 MB 的二进制站点内容）是打包产物，不进仓库
+deploy/initdb/*.sql
+deploy/initdb/*.sql.gz
+deploy/initdb/*.sql.xz
+
+# 出包目录
+dist/
+build/
+minepage-image*.tar.gz

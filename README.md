@@ -10,6 +10,10 @@
 
 ## 跑起来
 
+**只想要一条命令跑起来（含数据库和演示数据）**：看 [docs/DEPLOY.md](docs/DEPLOY.md)，
+Windows 双击 `deploy\一键启动.cmd`，Linux/macOS 执行 `./deploy/deploy.sh`。
+下面是本地开发（自带 MySQL、改代码即时生效）的方式。
+
 ```
 npm install
 node server.js
@@ -27,7 +31,8 @@ node server.js
 要真发信，设这些环境变量：`SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS`
 （可选 `SMTP_FROM`、`SMTP_SECURE`）。
 
-首次启动会自动创建管理员账号并在控制台打印，默认是 `admin` / `123`。
+首次启动会自动创建管理员账号并在控制台打印。用户名默认 `admin`，
+口令取环境变量 `ADMIN_PASSWORD`；不配就随机生成一串，只在启动日志里显示一次。
 只在数据库里没有管理员时创建一次，之后改过密码也不会被覆盖回去。
 
 ## 结构
@@ -181,8 +186,8 @@ claude mcp add --transport http minepage http://127.0.0.1:3000/mcp \
 **回归脚本**（都用独立的冒烟库 `MYSQL_DATABASE=minepage_smoke`，别拿生产库跑）：
 
 ```
-# 起一个测试服务（冒烟库，种子管理员 admin/123）
-$env:PORT=3100; $env:MYSQL_DATABASE='minepage_smoke'; node server.js
+# 起一个测试服务（冒烟库，种子管理员用 ADMIN_PASSWORD 指定）
+$env:PORT=3100; $env:MYSQL_DATABASE='minepage_smoke'; $env:ADMIN_PASSWORD='smoke-admin-pass'; node server.js
 
 node scripts/mcp-smoke.mjs                        # 主流程 50 项
 node scripts/mcp-smoke.mjs --isolation smoke-friend   # 跨账号隔离 10 项（$env:SMOKE_LOGIN 换个账号跑）

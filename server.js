@@ -70,6 +70,10 @@ export class MinePageServer {
   ['GET', /^\/forgot$/, (...args) => this.pages.handleForgotPage(...args)],
   ['GET', /^\/_assets\/([a-zA-Z0-9._-]+)$/, (...args) => this.assets.handleAsset(...args)],
 
+  // 部署探活：Docker healthcheck、一键启动脚本都靠它判断「服务真的起来了」。
+  // 只做数据库 ping，不返回任何业务数据。
+  ['GET', /^\/healthz$/, (...args) => this.health(...args)],
+
   ['GET', /^\/api\/me$/, (...args) => this.account.handleMe(...args)],
   ['GET', /^\/api\/discover$/, (...args) => this.discover.handleDiscover(...args)],
   ['GET', /^\/api\/rank\/favorites$/, (...args) => this.discover.handleFavoriteRank(...args)],
@@ -248,6 +252,17 @@ async handleRequest(req, res) {
   this.response.sendHtml(res, 404, this.assets.messagePage('404', '这里什么都没有。'));
 }
 
+  /** GET /healthz：给容器健康检查用的最小探针。 */
+  async health(req, res) {
+    try {
+      await db.get('SELECT 1 AS ok');
+      this.response.sendJson(res, 200, { ok: true, db: 'up', uptime: Math.round(process.uptime()) });
+    } catch (err) {
+      // 库连不上时返回 503：让 healthcheck 判定为不健康，而不是假装正常
+      this.response.sendJson(res, 503, { ok: false, db: 'down', message: err?.message ?? String(err) });
+    }
+  }
+
   /** 创建 HTTP 服务、注册进程级监听并开始监听端口。 */
   start() {
     this.server = http.createServer((req, res) => {
@@ -377,7 +392,7 @@ shutdown(signal) {
    密码     ${created.password}
    邮箱     ${created.email}
 
-   ! 这是开发用的默认密码，上线前必须改掉。
+   ${created.generated ? '! 密码是随机生成的，只在这里显示一次，请立刻保存并改掉。' : '! 密码来自 ADMIN_PASSWORD 环境变量，请登录后改掉。'}
    登录地址 http://${HOST}:${PORT}/login
 └──────────────────────────────────────────────┘`);
     }
