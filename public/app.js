@@ -988,6 +988,33 @@
       }
       sites.forEach((s) => box.appendChild(this.vcard(s, opt)));
     }
+
+    /**
+     * 列表行的小封面（历史 / 收藏这类 112px 缩略图）：和卡片封面同一套来源——
+     * 自定义上传图 > 站点实时首屏 > 调用方先铺好的渐变+首字。
+     * 行内缩略图太小，不挂悬停下翻（.peek 放大预览在这个尺寸上没有意义），
+     * 只显示站点首屏静帧，观感与卡片未悬停时一致。
+     */
+    rowCover(thumb, site) {
+      // 卡片地址依赖 site.author.username，缺它就无从取封面
+      if (!thumb || !site || !site.author || !site.author.username) return;
+
+      if (site.hasCover) {
+        const img = document.createElement('img');
+        img.className = 'rimg';
+        img.alt = '';
+        img.loading = 'lazy';
+        img.decoding = 'async';
+        img.referrerPolicy = 'no-referrer';
+        // 加载失败（被删、403、站点下线）就摘掉，露出下层渐变占位
+        img.addEventListener('error', () => img.remove());
+        img.src = this.formatter.siteApi(site, '/cover');
+        thumb.appendChild(img);
+        return;
+      }
+
+      thumb.appendChild(this.coverLoader.buildLiveCover(site, thumb));
+    }
   }
 
   /* ----------------------------------------------------------
@@ -1055,6 +1082,7 @@
   MP.readFlag = (key) => preferences.readFlag(key);
   MP.writeFlag = (key, on) => preferences.writeFlag(key, on);
   MP.vcard = (site, opt) => siteCards.vcard(site, opt);
+  MP.rowCover = (thumb, site) => siteCards.rowCover(thumb, site);
   MP.attachPeek = (card, site, cover) => coverLoader.attachPeek(card, site, cover);
   MP.renderCards = (box, sites, opt) => siteCards.renderCards(box, sites, opt);
   MP.toast = (msg) => toast.toast(msg);
