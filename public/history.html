@@ -77,6 +77,10 @@
         + '<span class="muted" style="font-size:12px;flex:none">' + MP.fmtTime(site.viewedAt) + '</span>'
         + '<button type="button" class="ghost tiny" title="删除这条记录">删除</button>';
 
+      // 封面与首页 / 发现 / 收藏同一套来源：自定义上传图 > 站点实时首屏 >
+      // 上面先铺好的渐变 + 首字（加载失败或超时自动回落）
+      MP.rowCover(el.querySelector('.rthumb'), site);
+
       el.querySelector('button').addEventListener('click', async () => {
         try {
           // 历史按站点删除：/api/history/<用户名>/<站名>
