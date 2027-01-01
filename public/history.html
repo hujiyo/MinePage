@@ -67,8 +67,10 @@
     rowItem(site) {
       const el = document.createElement('div');
       el.className = 'rowItem';
+      // 缩略图先留空盒：渐变底、首字、真封面都由 MP.rowCover（CoverService）画；
+      // 这里再写一遍首字会和 .mpCover__char 叠成两个
       el.innerHTML =
-        '<div class="rthumb" style="background:' + MP.grad(site) + '">' + MP.esc(MP.initial(site)) + '</div>'
+        '<div class="rthumb"></div>'
         + '<div class="grow">'
         +   '<div class="t"><a href="' + MP.viewUrl(site) + '">' + MP.esc(site.title || site.name) + '</a></div>'
         +   '<div class="d">' + MP.esc(site.author.name) + ' · ' + MP.esc(site.tagLabel || MP.tagLabel(site.tag))
@@ -78,7 +80,7 @@
         + '<button type="button" class="ghost tiny" title="删除这条记录">删除</button>';
 
       // 封面与首页 / 发现 / 收藏同一套来源：自定义上传图 > 站点实时首屏 >
-      // 上面先铺好的渐变 + 首字（加载失败或超时自动回落）
+      // 渐变 + 首字（加载失败或超时自动回落）
       MP.rowCover(el.querySelector('.rthumb'), site);
 
       el.querySelector('button').addEventListener('click', async () => {
