@@ -27,7 +27,8 @@ node server.js
 要真发信，设这些环境变量：`SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS`
 （可选 `SMTP_FROM`、`SMTP_SECURE`）。
 
-首次启动会自动创建管理员账号并在控制台打印，默认是 `admin` / `123`。
+首次启动会自动创建管理员账号并在控制台打印：用户名默认 `admin`，密码取 `ADMIN_PASSWORD`；
+这个变量没配就随机生成一串，只在启动日志里打印一次（不再有固定弱口令）。
 只在数据库里没有管理员时创建一次，之后改过密码也不会被覆盖回去。
 
 ## 结构
@@ -181,8 +182,8 @@ claude mcp add --transport http minepage http://127.0.0.1:3000/mcp \
 **回归脚本**（都用独立的冒烟库 `MYSQL_DATABASE=minepage_smoke`，别拿生产库跑）：
 
 ```
-# 起一个测试服务（冒烟库，种子管理员 admin/123）
-$env:PORT=3100; $env:MYSQL_DATABASE='minepage_smoke'; node server.js
+# 起一个测试服务（冒烟库；管理员口令用 ADMIN_PASSWORD 指定，冒烟脚本读同一个变量）
+$env:PORT=3100; $env:MYSQL_DATABASE='minepage_smoke'; $env:ADMIN_PASSWORD='smoke-admin'; node server.js
 
 node scripts/mcp-smoke.mjs                        # 主流程 50 项
 node scripts/mcp-smoke.mjs --isolation smoke-friend   # 跨账号隔离 10 项（$env:SMOKE_LOGIN 换个账号跑）
@@ -265,7 +266,7 @@ node scripts/migrate-user-space.mjs             # 真跑（先备份！）
 | `MAX_COINS_PER_SITE` | `2` | 每人每站最多能投几枚 |
 | `QUOTA_COINS_PER_SLOT` | `5` | 换一份额外站点配额要几枚 |
 | `ADMIN_USERNAME` | `admin` | 管理员用户名 |
-| `ADMIN_PASSWORD` | `123` | 管理员密码，首次创建时生效 |
+| `ADMIN_PASSWORD` | 随机生成（启动日志打印一次） | 管理员密码，首次创建时生效；不配就随机生成一串，不会再用固定弱口令 |
 | `ADMIN_EMAIL` | `admin@minepage.local` | 管理员邮箱 |
 | `COOKIE_SECURE` | 关 | 设为 `1` 时 Cookie 带上 Secure |
 | `SMTP_HOST` 等 | 空 | 发信配置，见「跑起来」；不配置则验证码打印到控制台 |

@@ -21,7 +21,7 @@ const wantJson = args.includes('--json');
 const PORT = Number(process.env.SMOKE_PORT ?? 3211);
 const BASE = process.env.BASE_URL ?? `http://127.0.0.1:${PORT}`;
 
-// 管理员用环境变量指定，避免依赖种子账号 admin/123
+// 管理员用环境变量指定，不依赖种子账号（服务端已没有固定的 admin/123 默认口令）
 const ADMIN_LOGIN = process.env.ADMIN_USERNAME ?? 'smokeadmin';
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD ?? 'smoke-admin-pass';
 const ADMIN_EMAIL = process.env.ADMIN_EMAIL ?? 'smoke-admin@test.local';
