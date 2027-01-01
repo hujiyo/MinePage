@@ -1,0 +1,36 @@
+# 构建上下文里只留镜像真要的东西。
+# 这些文件在本地很大 / 含密钥，绝不能进镜像层。
+
+# 依赖在镜像内用 npm ci 重装，本地那份不要
+node_modules
+**/node_modules
+
+# 历史 SQLite 文件（几十 MB），跟现在的 MySQL 版无关
+data
+**/data
+*.db
+
+# 版本库与本地工具
+.git
+.gitignore
+.workbuddy
+**/.workbuddy
+
+# 密钥：环境变量在运行时由 env_file 注入，绝不烤进镜像
+.env
+**/.env
+.env.*
+**/.env.*
+deploy/packaging.env
+
+# 演示数据是挂给 MySQL 容器的，不进应用镜像
+deploy/initdb
+
+# 文档、回归脚本、打包产物不进运行镜像
+docs
+scripts
+dist
+minepage-image*.tar.gz
+*.md
+start.cmd
+import-templates.mjs
