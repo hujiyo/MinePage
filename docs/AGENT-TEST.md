@@ -2,7 +2,7 @@
 
 > 环境：本地 `http://127.0.0.1:3000`
 > 测试草稿：`page-mwd2t6n1snva`（只有 1 个 index.html，684 字节，随便折腾，坏了按 F 段回滚）
-> 账号：`admin`（密码见 `.env` 的 `ADMIN_PASSWORD`，没配就是 `123`）
+> 账号：`admin`（密码见 `.env` 的 `ADMIN_PASSWORD`；没配时首个管理员会随机生成，启动日志里打印一次）
 
 测试时**开着浏览器控制台（F12）**，任何红色报错都记下来。
 
@@ -268,9 +268,14 @@ curl.exe -s "http://127.0.0.1:3000/api/agent/tasks/<taskId>" -H "Cookie: mp_sess
 ```powershell
 cd 'D:\软工大作业minepage\MinePage'
 @'
+const fs = require('node:fs');
 const mysql = require('mysql2/promise');
+// 口令从 .env 读，别把真实口令写进文档/脚本
+const env = Object.fromEntries(fs.readFileSync('.env', 'utf8').split(/\r?\n/)
+  .map((l) => l.trim()).filter((l) => l && !l.startsWith('#') && l.includes('='))
+  .map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]));
 (async () => {
-  const c = await mysql.createConnection({ host:'127.0.0.1', port:3306, user:'minepage', password:'7f5Pm88ynYLU9w2avrGP', database:'minepage' });
+  const c = await mysql.createConnection({ host:'127.0.0.1', port:3306, user:'minepage', password: env.MYSQL_PASSWORD, database:'minepage' });
   const [t] = await c.execute("SELECT id,status,step,model,LEFT(result,80) r,LEFT(error,80) e FROM agent_tasks ORDER BY created_at DESC LIMIT 5");
   console.log('任务:', JSON.stringify(t, null, 1));
   const [s] = await c.execute("SELECT id,label,created_at FROM site_snapshots ORDER BY id DESC LIMIT 5");
