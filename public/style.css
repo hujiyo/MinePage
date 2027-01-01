@@ -288,7 +288,7 @@ section { margin-top: 32px; }
 }
 .vcard:hover { box-shadow: var(--shadow-lift); transform: translateY(-2px); }
 
-/* 封面：渐变占位 + 站名首字；悬停时 app.js 里的 .mcover / .peek 实时预览 */
+/* 封面：渐变占位 + 站名首字；悬停时由 CoverService 挂 .mpCover__frame 实时预览 */
 .vcover {
   position: relative;
   cursor: pointer;
@@ -298,22 +298,8 @@ section { margin-top: 32px; }
   justify-content: center;
   overflow: hidden;
 }
-/* 封面真图层（自定义上传）：盖住渐变底，加载失败由 app.js 移除回落 */
-.vcover .vimg {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-.vcover .coverChar {
-  font-size: 44px;
-  font-weight: 700;
-  color: rgba(255, 255, 255, .9);
-  text-shadow: 0 2px 10px rgba(0, 0, 0, .18);
-  user-select: none;
-}
-/* 角标 z-index 高于预览 iframe（.peek / .mcover 是 5），悬停看预览时角标仍然可见 */
+/* 封面真图层与首字由 .mpCover__img / .mpCover__char 统一负责（见文首「封面」块） */
+/* 角标 z-index 高于实时首屏（.mpCover__frame 是 1），悬停看预览时角标仍然可见 */
 .vcover .vtag {
   position: absolute;
   z-index: 6;
@@ -383,25 +369,50 @@ section { margin-top: 32px; }
 .vauthor a { color: var(--muted2); }
 .vauthor a:hover { color: var(--pink); }
 
-/* 悬停实时预览 iframe：挂在 .vcover 里，宽高与缩放由 app.js 内联设置；
-   overflow:hidden 的 .vcover 负责把缩放后超出的部分裁掉。
-   pointer-events:none 保证 iframe 盖上来之后鼠标事件仍落到封面上（否则 mouseleave 收不到、会一直翻）。 */
-.peek,
-.mcover {
+/* ============================================================
+   封面（卡片 / 列表行 / 轮播 / 草稿卡共用一套，逻辑见 app.js 的 CoverService）
+   .mpCover 是外壳，里面只有三种固定子元素：
+     .mpCover__char   渐变底上的首字占位
+     .mpCover__img    自定义上传封面（真图层）
+     .mpCover__frame  站点实时首屏 iframe（就绪后淡入）
+   字号由修饰符决定：--card / --row / --banner
+   ============================================================ */
+.mpCover { position: relative; }
+.mpCover__char {
+  font-weight: 700;
+  color: rgba(255, 255, 255, .9);
+  text-shadow: 0 2px 10px rgba(0, 0, 0, .18);
+  user-select: none;
+  line-height: 1;
+}
+.mpCover--card .mpCover__char { font-size: 44px; }
+.mpCover--row .mpCover__char { font-size: 18px; }
+.mpCover--banner .mpCover__char { font-size: 44px; opacity: .9; }
+
+.mpCover__img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* 实时首屏：宽高与缩放由 CoverService 内联设置，容器 overflow:hidden 负责裁掉多出的部分。
+   pointer-events:none 保证鼠标事件仍落在封面上（否则收不到 mouseleave、会一直翻）。
+   底色透明 + 淡入：真站还没画出来的那一下透出下层渐变占位，不闪白块。 */
+.mpCover__frame {
   position: absolute;
   top: 0;
   left: 0;
-  z-index: 5;
+  z-index: 1;
   border: 0;
-  background: #fff;
+  background: transparent;
   pointer-events: none;
+  opacity: 0;
+  transition: opacity .35s ease;
   will-change: transform;
 }
-
-/* 封面淡入：iframe 载入完成前先露 .vcover 的渐变占位，稍后淡入真站画面。
-   底色透明——真站还没绘制出来的那一下，透出的是下层渐变占位，不会白块闪一下。 */
-.mcover { background: transparent; opacity: 0; transition: opacity .35s ease; }
-.mcover.loaded { opacity: 1; }
+.mpCover__frame.is-ready { opacity: 1; }
 
 /* 编辑页（site.html）的封面预览小图 */
 .coverPreview {
@@ -762,7 +773,7 @@ section { margin-top: 32px; }
   flex: none;
 }
 
-/* 列表行左侧缩略图（历史 / 创作） */
+/* 列表行左侧缩略图（历史）：外壳只管尺寸与圆角，里面由 .mpCover__* 负责 */
 .rthumb {
   position: relative;
   overflow: hidden;
@@ -773,19 +784,7 @@ section { margin-top: 32px; }
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #fff;
-  font-weight: 700;
-  font-size: 18px;
   user-select: none;
-}
-/* 行内缩略图的真封面（自定义上传）：盖住渐变底，加载失败由 app.js 移除回落。
-   实时首屏的 iframe 复用全局 .mcover（绝对定位 + 淡入），同样被 .rthumb 裁切。 */
-.rthumb .rimg {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
 }
 
 /* ============================================================
@@ -818,38 +817,19 @@ section { margin-top: 32px; }
   z-index: 2;
   transition: opacity .35s ease;
 }
-.banner .bcover .bchar {
-  font-size: 44px;
-  font-weight: 700;
-  opacity: .9;
-  line-height: 1;
-}
-/* 轮播里的站点实时首屏：由 discover.html 按 banner 实际尺寸缩放，这里只负责
-   铺满、裁掉溢出、以及载入完成前的透明淡入（底层渐变占位透出来，不闪白）。
-   pointer-events:none 保证点击/悬停事件仍落在 .banner 上（否则轮播点不动）。 */
-.banner .bpreview {
+/* 轮播里每张站点实时首屏占一条 layer（discover.html 负责复用 / 淘汰），
+   缩放交给 CoverService，这里只管铺满、裁切与显隐。 */
+.banner .mpCover__layer {
   position: absolute;
-  top: 0;
-  left: 0;
+  inset: 0;
   z-index: 1;
-  border: 0;
-  background: transparent;
-  pointer-events: none;
-  opacity: 0;
-  transition: opacity .35s ease;
+  overflow: hidden;
 }
-/* 预留的预览缓存用 hidden 隐藏；UA 的 [hidden] 只是 display:none，这里显式写死更稳 */
-.banner .bpreview[hidden] { display: none; }
-.banner .bpreview.loaded { opacity: 1; }
+.banner .mpCover__layer[hidden] { display: none; }
 /* 真画面出来后台字退场，别压在站点内容上（站点要可见才有意义） */
 .banner.hasPreview .bcover { opacity: 0; }
 .banner .binfo { z-index: 3; }
 .banner .bnav, .banner .bdots { z-index: 4; }
-/* 轮播位有自定义封面时铺满整块（.bcover 自带左右 padding，不脱出会留渐变边）。
-   实时预览 iframe 出来之后封面图退场，两者不叠着抢画面。 */
-.banner .bcover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-.banner.hasPreview .bcover img { opacity: 0; }
-.banner img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .banner .binfo {
   position: absolute;
   left: 0; right: 0; bottom: 0;
@@ -1546,7 +1526,6 @@ body.watch-page { background: var(--panel); }
   font-weight: 700;
   user-select: none;
 }
-.relThumb img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .relThumb .rviews {
   position: absolute;
   left: 6px;
@@ -2255,32 +2234,9 @@ code.token {
   background: var(--panel2);
   overflow: hidden;
 }
-.coverBox .liveFrame {
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 1280px;
-  height: 800px;
-  border: 0;
-  transform-origin: 0 0;
-  opacity: 0;
-  transition: opacity .3s ease;
-  pointer-events: none;
-}
-.coverBox .liveFrame.on { opacity: 1; }
-.coverBox .coverPh {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--muted);
-  font-size: 12px;
-  background: linear-gradient(135deg, #f7f8fa, #eceef1);
-}
 
 /* 封面可点：点一下就在新标签页预览整站（和发布弹窗的「预览」同一个效果）。
-   里面那张 liveFrame 是 pointer-events:none，所以点击一定落在盒子本身。 */
+   里面那张 .mpCover__frame 是 pointer-events:none，所以点击一定落在盒子本身。 */
 .coverBox.coverLink { cursor: pointer; }
 .coverBox.coverLink::after {
   content: '';
@@ -2499,29 +2455,6 @@ code.token {
   border: 1px solid var(--border);
   border-radius: 10px;
   overflow: hidden;
-}
-.pubCover .liveFrame {
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 1280px;
-  height: 800px;
-  border: 0;
-  transform-origin: 0 0;
-  opacity: 0;
-  transition: opacity .3s;
-  pointer-events: none;
-}
-.pubCover .liveFrame.on { opacity: 1; }
-.pubCover .coverPh {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--muted);
-  font-size: 12px;
-  background: linear-gradient(135deg, #f7f8fa, #eceef1);
 }
 
 .pubFields { display: grid; grid-template-columns: 1fr 1fr; gap: 0 18px; }
