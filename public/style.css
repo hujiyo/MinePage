@@ -435,8 +435,9 @@ section { margin-top: 32px; }
   clip: rect(0 0 0 0);
 }
 
-/* 卡片快捷操作（赞/藏） */
+/* 卡片操作条：只放页面自己注入的操作（收藏页「移除」等），内置赞/藏按钮已移除 */
 .vops { display: flex; gap: 8px; padding: 0 12px 12px; }
+.vops:empty { display: none; }
 .op {
   background: transparent;
   border: 1px solid var(--border);

@@ -911,7 +911,7 @@
         peek: o.peek !== false,
       });
       // 整块封面可点：卡片是 div，没有 href，不这么做用户点封面会以为卡片坏了。
-      // 快捷赞/藏按钮在 .vops 里、不在封面上，所以不会被这里吃掉。
+      // 页面注入的操作按钮（收藏页的「移除」、自己主页的「编辑 / 删除」）不在封面上，不会被这里吃掉。
       const viewHref = this.formatter.viewUrl(site);
       cover.tabIndex = 0;
       cover.setAttribute('role', 'link');
@@ -955,32 +955,11 @@
 
       card.appendChild(body);
 
-      // 快捷赞 / 藏：直接打接口，成功后以服务端返回的数字为准
+      // 操作条容器：全站站点卡片统一不再带内置的「赞 / 藏」快捷按钮（互动统一在观看页做）。
+      // 容器仍保留给各页面注入自己的操作（收藏页的「移除」、自己主页的「编辑 / 删除」）；
+      // 没有人注入时为空，由 CSS 的 .vops:empty 隐藏，不占空间。
       const ops = document.createElement('div');
       ops.className = 'vops';
-      const like = document.createElement('button');
-      like.type = 'button';
-      like.className = 'op' + (site.liked ? ' on' : '');
-      like.innerHTML = this.icons.icon('like') + ' ' + this.formatter.fmtNum(site.likes);
-      const fav = document.createElement('button');
-      fav.type = 'button';
-      fav.className = 'op' + (site.favorited ? ' on' : '');
-      fav.innerHTML = this.icons.icon('fav') + ' ' + this.formatter.fmtNum(site.favorites);
-
-      like.addEventListener('click', (e) => {
-        e.stopPropagation();
-        e.preventDefault();
-        const on = like.classList.contains('on');
-        this.interact(like, this.formatter.siteApi(site, '/like'), on ? 'DELETE' : 'POST', 'likes', site, meta, o);
-      });
-      fav.addEventListener('click', (e) => {
-        e.stopPropagation();
-        e.preventDefault();
-        const on = fav.classList.contains('on');
-        this.interact(fav, this.formatter.siteApi(site, '/favorite'), on ? 'DELETE' : 'POST', 'favorites', site, meta, o);
-      });
-      ops.appendChild(like);
-      ops.appendChild(fav);
       card.appendChild(ops);
 
       // 自己主页的「作品」：卡片底部多一排管理按钮（编辑 / 删除）。
@@ -1022,7 +1001,11 @@
       return card;
     }
 
-    /** 只在登录后允许互动；未登录引导去登录页。 */
+    /**
+     * 只在登录后允许互动；未登录引导去登录页。
+     * 卡片的快捷赞 / 藏按钮已从 vcard 移除（全站卡片统一），此方法保留，
+     * 供以后需要在其他位置放赞 / 藏按钮时复用（会同步更新传进来的计数行 meta）。
+     */
     async interact(btn, apiPath, method, countKey, site, meta, opt) {
       if (!(await this.session.me())) {
         this.toast.toast('登录后才能互动');
