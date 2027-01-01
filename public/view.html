@@ -730,40 +730,6 @@ class ViewPage {
     if (!this.stats.favorited) input.focus();
   }
 
-  /* ---------------------------------------------------------------- 右侧推荐 / TA 的其他页面 */
-
-  /** 侧栏里的单条：16:9 缩略图 + 两行标题 + 作者 / 赞数。右侧推荐与 TA 的其他页面共用。 */
-  relRow(s) {
-    const a = document.createElement('a');
-    a.className = 'rrow';
-    a.href = MP.viewUrl(s);
-
-    const thumb = document.createElement('div');
-    thumb.className = 'relThumb';
-    // 与观看历史行、卡片同一套封面：渐变 + 首字打底，有自定义封面就盖上去，
-    // 否则滚进视口后自动挂站点实时首屏（live: 'auto'，懒加载 + 并发闸门）
-    MP.cover.mount(thumb, MP.cover.describe(s), { variant: 'row', live: 'auto', peek: false });
-    const views = document.createElement('span');
-    views.className = 'rviews';
-    views.innerHTML = MP.icon('view') + MP.fmtNum(s.views);
-    thumb.appendChild(views);
-    a.appendChild(thumb);
-
-    const info = document.createElement('div');
-    info.className = 'rinfo';
-    const title = document.createElement('div');
-    title.className = 'rtitle';
-    title.textContent = s.title || s.name;
-    info.appendChild(title);
-    const meta = document.createElement('div');
-    meta.className = 'rmeta';
-    meta.textContent = (s.author ? s.author.name : '') + ' · ' + MP.fmtNum(s.likes) + ' 赞';
-    info.appendChild(meta);
-    a.appendChild(info);
-
-    return a;
-  }
-
   /* ---------------------------------------------------------------- 关于这个站点（右侧第一块） */
 
   /** 关注按钮 / 私信按钮放在「关于这个站点」里，和作者信息同处一栏。 */
@@ -837,14 +803,17 @@ class ViewPage {
     this.wabout.appendChild(nums);
   }
 
-  /** TA 的其他页面：作者主页接口里带着站点和作者，已按更新时间排好。 */
+  /** 侧栏站点列表最多放这么多条（目前是「TA 的其他页面」占位，以后会换成推荐流）。 */
+  static UP_MORE_LIMIT = 10;
+
+  /** TA 的其他页面：作者主页接口里带着站点和作者，已按更新时间排好；直接复用全站站点卡片 vcard。 */
   renderUpMore() {
     const upSites = (this.authorProfile ? this.authorProfile.sites : [])
       .filter((s) => s.name !== this.site.name)
-      .slice(0, 6);
+      .slice(0, ViewPage.UP_MORE_LIMIT);
     this.secUp.hidden = upSites.length === 0;
     this.upMoreList.textContent = '';
-    upSites.forEach((s) => this.upMoreList.appendChild(this.relRow(s)));
+    upSites.forEach((s) => this.upMoreList.appendChild(MP.vcard(s)));
   }
 
   /* ---------------------------------------------------------------- 底部吸附栏（仅全屏态） */
