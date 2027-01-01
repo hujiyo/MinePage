@@ -600,194 +600,277 @@
      6. 站点卡片（首页 / 搜索结果 / 创作者主页共用）与封面
      ---------------------------------------------------------- */
 
-  class CoverLoader {
-    // 迷你封面 / 悬停预览共用的虚拟视口与速度
-    static COVER_VW = 1280; // 虚拟视口宽：桌面布局能正常展开
-    // 虚拟视口高必须等于真实首屏高度（720）：iframe 里 100vh 跟着 iframe 高度走，
-    // 视口拉太高会把全屏 hero 撑出封面可见区，封面就只剩一片背景色
-    static COVER_VH = 720;
-    static COVER_SPEED = 45; // 下翻速度（屏幕像素/秒）：太快像刷屏，太慢没进展
-
-    // 封面并发闸门：封面是整站 iframe，同时开太多会把带宽切碎、每张都慢。
-    // 同一时刻最多加载 COVER_MAX 张，其余按可见顺序排队；用户最先看到的卡片
-    // 因此能独占带宽、最快出画面。加载完或超时即释放闸门给下一张。
-    static COVER_MAX = 3;
-    static COVER_DWELL = 400;    // 进入视口后停留这么久才排队（快速滚过的卡片不浪费流量）
-    static COVER_TIMEOUT = 6000; // 超过这么久还没 load 就放行下一张，避免个别慢站卡住整条队列
+  class CoverService {
+    // 虚拟视口：封面 = 站点在桌面宽度下的首屏，再等比缩进封面框
+    static VIEW = { w: 1280, h: 720 };
+    static MAX = 3;         // 并发闸门：同时最多载入 3 张，其余按可见顺序排队
+    static DWELL = 400;     // 进视口停留这么久才排队（快速滚过的不浪费流量）
+    static TIMEOUT = 6000;  // 超时放行下一张，避免个别慢站卡住整条队列
+    static HOVER_DELAY = 300;
+    static PEEK_SPEED = 45; // 悬停下翻速度（屏幕像素/秒）
 
     constructor(deps) {
       this.formatter = deps.formatter;
-      this.coverBusy = 0;
-      this.coverQueue = []; // 待加载的 arm 函数，FIFO ≈ 页面从上到下的可见顺序
+      this.busy = 0;
+      this.queue = [];
+      // 服务端注入的滚动代理解析完会广播 mpReady：那时才揭幕，并补发悬停下翻速度
+      window.addEventListener('message', (e) => this.onFrameMessage(e));
     }
 
-    pumpCoverQueue() {
-      while (this.coverBusy < CoverLoader.COVER_MAX && this.coverQueue.length) {
-        this.coverQueue.shift()();
-      }
+    /* ---------------- 描述符：页面只认识这一种形状 ---------------- */
+
+    /** 站点对象 → 封面描述符（页面不再自己拼 URL、不再自己判断 hasCover）。 */
+    describe(site) {
+      const owner = (site && ((site.author && site.author.username) || site.owner)) || '';
+      const name = (site && site.name) || '';
+      const linked = Boolean(owner && name);
+      return {
+        key: linked ? owner + '/' + name : '',
+        url: linked ? '/qwq/' + encodeURIComponent(owner) + '/' + encodeURIComponent(name) : '',
+        coverUrl: linked && site.hasCover
+          ? '/api/sites/' + encodeURIComponent(owner) + '/' + encodeURIComponent(name) + '/cover'
+          : '',
+        initial: site ? this.formatter.initial(site) : '',
+        grad: site ? this.formatter.grad(site) : '',
+        title: (site && (site.title || site.name)) || '',
+      };
     }
+
+    /** 只有 URL 的场景（草稿卡 / 发布弹窗）。 */
+    fromUrl(url) {
+      return { key: String(url || ''), url: String(url || ''), coverUrl: '', initial: '', grad: '', title: '' };
+    }
+
+    /* ---------------- 占位与真图层（幂等，可重复调用） ---------------- */
+
+    paint(el, desc, opt = {}) {
+      if (!el || !desc) return el;
+      el.classList.add('mpCover');
+      if (opt.variant) el.classList.add('mpCover--' + opt.variant);
+      if (desc.grad) el.style.background = desc.grad;
+
+      let ch = el.querySelector(':scope > .mpCover__char');
+      if (desc.initial) {
+        if (!ch) {
+          ch = document.createElement('span');
+          ch.className = 'mpCover__char';
+          el.insertBefore(ch, el.firstChild); // 首字在最底层，角标 / 标题压在上面
+        }
+        if (ch.textContent !== desc.initial) ch.textContent = desc.initial;
+      } else if (ch) {
+        ch.remove();
+      }
+
+      const img = el.querySelector(':scope > .mpCover__img');
+      if (desc.coverUrl) {
+        if (!img) {
+          const i = document.createElement('img');
+          i.className = 'mpCover__img';
+          i.alt = '';
+          i.loading = 'lazy';
+          i.decoding = 'async';
+          i.referrerPolicy = 'no-referrer';
+          i.addEventListener('error', () => i.remove()); // 加载失败露出下层占位
+          i.src = desc.coverUrl;
+          el.appendChild(i);
+        } else if (img.getAttribute('src') !== desc.coverUrl) {
+          img.src = desc.coverUrl;
+        }
+      } else if (img) {
+        img.remove();
+      }
+      return el;
+    }
+
+    /* ---------------- 入口 ---------------- */
 
     /**
-     * 迷你 iframe 封面：封面区直接显示站点顶部画面（= 悬停下翻的起始画面）。
-     * 懒加载 + 停留节流 + 并发闸门：滚进视口且停留一小会儿，才排进队列去载入真站；
-     * 载入完成淡入（.mcover.loaded），超时则保留渐变占位、放行下一张。
+     * 给一个封面框挂上封面（外壳 / 占位 / 真图 / 实时首屏都在这里决定）。
+     * @param {HTMLElement} el 封面框（要有确定尺寸）
+     * @param {object} desc describe(site) / fromUrl(url)
+     * @param {{variant?:string, live?:'auto'|'hover'|'off', peek?:boolean, view?:{w,h}, onReady?:Function}} opt
+     * @returns {HTMLIFrameElement|null}
      */
-    buildLiveCover(site, cover) {
+    mount(el, desc, opt = {}) {
+      if (!el || !desc) return null;
+      this.paint(el, desc, opt);
+      const live = opt.live || 'auto';
+      if (live === 'off' || !desc.url) return null;
+
+      const frame = live === 'hover' ? null : this.ensureFrame(el, desc, opt);
+      this.bindHover(el, desc, opt);
+      return frame;
+    }
+
+    /** 悬停：需要时补建 iframe（hover 模式），并按需驱动内部下翻。 */
+    bindHover(el, desc, opt = {}) {
+      if (el.dataset.mpHover === '1') return;
+      el.dataset.mpHover = '1';
+      let timer = null;
+      el.addEventListener('mouseenter', () => {
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+          this.ensureFrame(el, desc, Object.assign({}, opt, { immediate: true }));
+          if (opt.peek !== false) this.peekStart(el);
+        }, CoverService.HOVER_DELAY);
+      });
+      el.addEventListener('mouseleave', () => {
+        clearTimeout(timer);
+        this.peekStop(el);
+      });
+    }
+
+    /* ---------------- 实时首屏 iframe ---------------- */
+
+    ensureFrame(el, desc, opt = {}) {
+      if (!el || !desc || !desc.url) return null;
+      const existing = el.querySelector(':scope > iframe.mpCover__frame');
+      if (existing) return existing;
+
+      const view = opt.view || CoverService.VIEW;
       const frame = document.createElement('iframe');
-      frame.className = 'mcover';
+      frame.className = 'mpCover__frame';
       frame.referrerPolicy = 'no-referrer';
       // 只给脚本不给同源：站点 JS 照常跑，但摸不到父页面和 cookie
       frame.sandbox = 'allow-scripts';
       frame.setAttribute('scrolling', 'no');
-      let armed = false;
-      let released = false;
-      const release = () => {
-        if (released) return;
-        released = true;
-        this.coverBusy = Math.max(0, this.coverBusy - 1);
-        this.pumpCoverQueue();
-      };
-      /** 算尺寸并载入真站（并发队列的入口，悬停兜底也会调它）。 */
-      const arm = () => {
-        if (armed) return;
-        const scale = cover.clientWidth / CoverLoader.COVER_VW;
-        if (!scale) return; // 没布局好就先不占用闸门（悬停时会再试）
-        armed = true;
-        this.coverBusy += 1; // 占用一个并发槽，release 时归还
-        frame.style.width = CoverLoader.COVER_VW + 'px';
-        frame.style.height = CoverLoader.COVER_VH + 'px';
-        frame.style.transformOrigin = '0 0';
-        frame.style.transform = 'scale(' + scale + ')';
-        // load 标志必须在设 src 之后挂：iframe 一创建就有 about:blank 的 load，不能算数
-        const reveal = () => frame.classList.add('loaded'); // 淡入（见 style.css 的 .mcover）
-        frame.addEventListener('load', () => {
-          frame.dataset.loaded = '1';
-          reveal();
-          release();
-        }, { once: true });
-        // ?mpcover=1：服务端给入口 HTML 注入滚动代理，悬停时 postMessage 驱动内部下翻
-        frame.src = this.formatter.siteUrl(site) + '/?mpcover=1';
-        // 首屏通常很快就画出来了，不必等整站（含首屏外的图片/视频）全部下完才露脸：
-        // 到点先显示，此时 iframe 底透明，没画出来的部分透出下层渐变占位，不会是白块。
-        setTimeout(reveal, 900);
-        setTimeout(release, CoverLoader.COVER_TIMEOUT);
-      };
-      frame.arm = arm; // attachPeek 悬停兜底用
+      frame.mpEl = el;
+      frame.mpView = view;
+      el.appendChild(frame);
 
-      // 懒加载 + 停留节流：进入视口起算 COVER_DWELL，期间滚出去就作废
-      let dwell = null;
-      const enqueue = () => { this.coverQueue.push(arm); this.pumpCoverQueue(); };
-      if ('IntersectionObserver' in window) {
-        const io = new IntersectionObserver((entries) => {
-          for (const e of entries) {
-            if (e.isIntersecting) {
-              if (!dwell) dwell = setTimeout(() => { io.disconnect(); enqueue(); }, CoverLoader.COVER_DWELL);
-            } else if (dwell) {
-              clearTimeout(dwell);
-              dwell = null;
-            }
-          }
-        }, { threshold: 0.01 });
-        io.observe(cover);
-      } else {
-        setTimeout(enqueue, CoverLoader.COVER_DWELL);
-      }
+      const state = { armed: false, released: false, revealed: false };
+      frame.mpState = state;
+      frame.mpReveal = () => {
+        if (state.revealed) return;
+        state.revealed = true;
+        frame.classList.add('is-ready');
+        frame.dataset.loaded = '1';
+        if (opt.onReady) opt.onReady(frame);
+        if (el.dataset.mpPeekWanted === '1') this.peekStart(el);
+      };
+
+      const release = () => {
+        if (state.released) return;
+        state.released = true;
+        this.busy = Math.max(0, this.busy - 1);
+        this.pumpQueue();
+      };
+
+      const arm = () => {
+        if (state.armed || !frame.isConnected || !el.clientWidth) return;
+        state.armed = true;
+        this.busy += 1;
+        this.fit(frame, el, view);
+        frame.addEventListener('load', () => { frame.mpReveal(); release(); }, { once: true });
+        setTimeout(release, CoverService.TIMEOUT); // 一直不 load 也要归还并发槽
+        if (typeof ResizeObserver !== 'undefined') {
+          frame.mpResize = new ResizeObserver(() => this.fit(frame, el, view));
+          frame.mpResize.observe(el);
+        }
+        frame.src = desc.url + '?mpcover=1';
+      };
+      frame.mpArm = arm;
+
+      if (opt.immediate) arm();
+      else this.observe(el, arm);
       return frame;
     }
 
-    /**
-     * 悬停实时预览：进入封面 300ms 后页面匀速自动向下翻（循环）。
-     *
-     * 没有自定义封面的卡片，封面本身就是 .mcover（站点顶部实时画面）——
-     * 悬停时同一个 iframe 原地开始翻，移开后停在顶部继续当封面，所见即所得；
-     * 自定义图封面的卡片没有 .mcover，才临时新建 .peek，移开即摘掉。
-     *
-     * 技术要点：沙箱 iframe（不给 allow-same-origin）里父页面碰不到它的内部滚动，
-     * 所以服务端给带 ?mpcover=1 的入口页注入了一个滚动代理脚本，悬停时父页面
-     * postMessage 让文档自己往下滚——等价于真实浏览器窗口下翻，100vh 全屏
-     * 首屏的站点也能正常预览（离开时 mpPeekStop 回顶，封面继续显示首屏）。
-     * iframe 挂在封面 div 里（.vcover 自带 overflow:hidden），缩放多出的部分被裁掉，
-     * 不会盖住卡片的标题区；pointer-events:none 保证悬停事件照常触发。
-     */
-    attachPeek(card, site, cover) {
-      const target = cover || card;
-      let frame = null;    // 本次悬停用的 iframe（复用 .mcover 或新建 .peek）
-      let created = false; // 是否本次新建的（移开时要摘掉）
-      let timer = null;
-      let kick = null;
-      let started = false;
-      /** 页面加载完（或 1.5s 兜底）才开始下翻：白屏翻动没有意义。 */
-      const start = () => {
-        if (started || !frame) return;
-        const scale = target.clientWidth / CoverLoader.COVER_VW;
-        if (!scale) return;
-        started = true;
-        // 下翻 = 驱动 iframe 内部文档滚动；速度换算成虚拟像素，滚动手感与缩放无关
-        try {
-          frame.contentWindow.postMessage({ mpPeekSpeed: Math.round(CoverLoader.COVER_SPEED / scale) }, '*');
-        } catch (e) { /* iframe 尚未就绪，交给 mpReady 握手补发 */ }
-      };
-      /** 悬停 300ms 后才开始：防止鼠标扫过卡片时一路触发。 */
-      const open = () => {
-        timer = setTimeout(() => {
-          const scale = target.clientWidth / CoverLoader.COVER_VW;
-          if (!scale) return;
-          started = false;
-          frame = target.querySelector('iframe.mcover');
-          if (frame) {
-            // 封面 iframe 可能还在加载，load 后（或 1.5s 兜底）再翻
-            if (frame.dataset.loaded === '1') {
-              start();
-            } else {
-              // 懒加载还没触发（后台窗口等），悬停当场载入
-              if (frame.arm) frame.arm();
-              frame.addEventListener('load', start, { once: true });
-              kick = setTimeout(start, 1500);
-            }
-          } else {
-            created = true;
-            const f = document.createElement('iframe');
-            f.className = 'peek';
-            f.loading = 'lazy';
-            f.referrerPolicy = 'no-referrer';
-            f.sandbox = 'allow-scripts';
-            f.src = this.formatter.siteUrl(site) + '/?mpcover=1';
-            f.style.width = CoverLoader.COVER_VW + 'px';
-            f.style.height = CoverLoader.COVER_VH + 'px';
-            f.style.transformOrigin = '0 0';
-            f.style.transform = 'scale(' + scale + ')';
-            target.appendChild(f);
-            frame = f;
-            f.addEventListener('load', start, { once: true });
-            kick = setTimeout(start, 1500);
+    /* ---------------- 排期 / 缩放 / 下翻 ---------------- */
+
+    pumpQueue() {
+      while (this.busy < CoverService.MAX && this.queue.length) this.queue.shift()();
+    }
+
+    /** 滚进视口且停留一小会儿才真正载入；快速滚过的卡片不浪费流量。 */
+    observe(el, arm) {
+      if (typeof IntersectionObserver === 'undefined') {
+        setTimeout(arm, CoverService.DWELL);
+        return;
+      }
+      const io = new IntersectionObserver((entries) => {
+        for (const en of entries) {
+          if (en.isIntersecting) {
+            if (el.mpDwell) continue;
+            el.mpDwell = setTimeout(() => {
+              io.disconnect();
+              el.mpDwell = null;
+              this.queue.push(arm);
+              this.pumpQueue();
+            }, CoverService.DWELL);
+          } else if (el.mpDwell) {
+            clearTimeout(el.mpDwell);
+            el.mpDwell = null;
           }
-        }, 300);
-      };
-      /** 离开封面：让内部滚动停下并回顶；新建的 .peek 摘掉，复用的 .mcover 留着当封面。 */
-      const close = () => {
-        clearTimeout(timer);
-        clearTimeout(kick);
-        started = false;
-        if (frame) {
-          try { frame.contentWindow.postMessage({ mpPeekStop: 1 }, '*'); } catch (e) { /* ignore */ }
         }
-        if (frame && created) frame.remove();
-        frame = null;
-        created = false;
-      };
-      // 注入的滚动代理就绪后会广播 mpReady；若 start() 发速度时代理还没跑起来
-      // （load / 1.5s 兜底都可能早于它执行，消息会丢），就绪这一刻把速度补发一次
-      window.addEventListener('message', (e) => {
-        const w = frame && frame.contentWindow;
-        if (started && w && e.source === w && e.data && e.data.mpReady) {
-          try {
-            const scale = target.clientWidth / CoverLoader.COVER_VW;
-            w.postMessage({ mpPeekSpeed: Math.round(CoverLoader.COVER_SPEED / scale) }, '*');
-          } catch (err) { /* ignore */ }
-        }
-      });
-      target.addEventListener('mouseenter', open);
-      target.addEventListener('mouseleave', close);
+      }, { threshold: 0.02 });
+      io.observe(el);
+    }
+
+    /** iframe 按容器宽度等比缩放，多出的高度由容器的 overflow:hidden 裁掉。 */
+    fit(frame, el, view) {
+      const w = el.clientWidth;
+      if (!w) return false;
+      frame.style.width = view.w + 'px';
+      frame.style.height = view.h + 'px';
+      frame.style.transformOrigin = '0 0';
+      frame.style.transform = 'scale(' + (w / view.w) + ')';
+      return true;
+    }
+
+    /** 容器尺寸变了（轮播切图 / 窗口缩放）重算缩放。 */
+    refit(el) {
+      const frame = el && el.querySelector(':scope > iframe.mpCover__frame');
+      if (!frame) return false;
+      return this.fit(frame, el, frame.mpView || CoverService.VIEW);
+    }
+
+    peekStart(el) {
+      if (!el) return;
+      el.dataset.mpPeekWanted = '1';
+      const frame = el.querySelector(':scope > iframe.mpCover__frame');
+      if (!frame || !frame.contentWindow) return;
+      const view = frame.mpView || CoverService.VIEW;
+      const scale = el.clientWidth / view.w;
+      if (!scale) return;
+      try {
+        frame.contentWindow.postMessage({ mpPeekSpeed: Math.round(CoverService.PEEK_SPEED / scale) }, '*');
+      } catch (e) { /* 代理还没跑起来，等 mpReady 补发 */ }
+    }
+
+    peekStop(el) {
+      if (!el) return;
+      el.dataset.mpPeekWanted = '';
+      const frame = el.querySelector(':scope > iframe.mpCover__frame');
+      if (!frame || !frame.contentWindow) return;
+      try { frame.contentWindow.postMessage({ mpPeekStop: 1 }, '*'); } catch (e) { /* ignore */ }
+    }
+
+    /** 服务端注入的代理就绪广播：揭幕 + 补发下翻速度。 */
+    onFrameMessage(e) {
+      const data = e.data;
+      if (!data || !data.mpReady) return;
+      const frames = document.querySelectorAll('iframe.mpCover__frame');
+      for (const frame of frames) {
+        if (frame.contentWindow !== e.source) continue;
+        if (frame.mpReveal) frame.mpReveal();
+        return;
+      }
+    }
+
+    /** 摘掉封面（轮播淘汰旧项、列表重绘时用）。 */
+    destroy(el) {
+      if (!el) return;
+      const frame = el.querySelector(':scope > iframe.mpCover__frame');
+      if (!frame) return;
+      if (frame.mpResize) frame.mpResize.disconnect();
+      const state = frame.mpState;
+      if (state && state.armed && !state.released) {
+        state.released = true;
+        this.busy = Math.max(0, this.busy - 1);
+        this.pumpQueue();
+      }
+      frame.remove();
     }
   }
 
@@ -798,7 +881,7 @@
       this.api = deps.api;
       this.session = deps.session;
       this.toast = deps.toast;
-      this.coverLoader = deps.coverLoader;
+      this.cover = deps.cover;
     }
 
     /**
@@ -813,30 +896,20 @@
 
       const cover = document.createElement('div');
       cover.className = 'vcover';
-      cover.style.background = this.formatter.grad(site);
       cover.innerHTML = '<span class="vtag">'
         + this.formatter.esc(site.tagLabel || (site.tag ? this.formatter.tagLabel(site.tag) : '') || '页面') + '</span>'
-        + '<span class="coverChar">' + this.formatter.esc(this.formatter.initial(site)) + '</span>'
         + '<span class="vviews">' + this.icons.icon('view') + this.formatter.fmtNum(site.views) + '</span>'
         + (site.fileCount > 1
           ? '<span class="vkind">' + site.fileCount + ' 个文件</span>'
           : '');
-      // 封面两级：自定义上传图 > 迷你 iframe（站点顶部实时画面，即悬停下翻的起始画面）。
-      // img/iframe 插在最前（coverChar 是 static 会被盖住，角标是 absolute 自然浮在上面）；
-      // 自定义图加载失败就移除 img，露出渐变底完成回落。
-      if (site.hasCover && site.author && site.author.username) {
-        const img = document.createElement('img');
-        img.className = 'vimg';
-        img.alt = '';
-        img.loading = 'lazy';
-        img.decoding = 'async';
-        img.referrerPolicy = 'no-referrer';
-        img.addEventListener('error', () => img.remove());
-        img.src = this.formatter.siteApi(site, '/cover');
-        cover.insertBefore(img, cover.firstChild);
-      } else {
-        cover.appendChild(this.coverLoader.buildLiveCover(site, cover));
-      }
+      // 封面统一走 CoverService：自定义封面图 > 站点实时首屏 > 渐变 + 首字。
+      // 有自定义图时先只看图，悬停再拉实时首屏；没有图就直接挂实时首屏（懒加载 + 并发闸门）。
+      const desc = this.cover.describe(site);
+      this.cover.mount(cover, desc, {
+        variant: 'card',
+        live: desc.coverUrl ? 'hover' : 'auto',
+        peek: o.peek !== false,
+      });
       // 整块封面可点：卡片是 div，没有 href，不这么做用户点封面会以为卡片坏了。
       // 快捷赞/藏按钮在 .vops 里、不在封面上，所以不会被这里吃掉。
       const viewHref = this.formatter.viewUrl(site);
@@ -946,8 +1019,6 @@
         card.appendChild(manage);
       }
 
-      if (o.peek !== false) this.coverLoader.attachPeek(card, site, cover);
-
       return card;
     }
 
@@ -992,28 +1063,14 @@
     /**
      * 列表行的小封面（历史 / 收藏这类 112px 缩略图）：和卡片封面同一套来源——
      * 自定义上传图 > 站点实时首屏 > 调用方先铺好的渐变+首字。
-     * 行内缩略图太小，不挂悬停下翻（.peek 放大预览在这个尺寸上没有意义），
+     * 行内缩略图太小，不挂悬停下翻（放大预览在这个尺寸上没有意义），
      * 只显示站点首屏静帧，观感与卡片未悬停时一致。
      */
     rowCover(thumb, site) {
-      // 卡片地址依赖 site.author.username，缺它就无从取封面
-      if (!thumb || !site || !site.author || !site.author.username) return;
+      if (!thumb || !site) return;
+      // 行缩略图很小：静止态只看封面图 / 占位，鼠标移上去才拉站点实时首屏
+      this.cover.mount(thumb, this.cover.describe(site), { variant: 'row', live: 'hover', peek: false });
 
-      if (site.hasCover) {
-        const img = document.createElement('img');
-        img.className = 'rimg';
-        img.alt = '';
-        img.loading = 'lazy';
-        img.decoding = 'async';
-        img.referrerPolicy = 'no-referrer';
-        // 加载失败（被删、403、站点下线）就摘掉，露出下层渐变占位
-        img.addEventListener('error', () => img.remove());
-        img.src = this.formatter.siteApi(site, '/cover');
-        thumb.appendChild(img);
-        return;
-      }
-
-      thumb.appendChild(this.coverLoader.buildLiveCover(site, thumb));
     }
   }
 
@@ -1052,9 +1109,9 @@
   const session = new Session();
   const history = new SearchHistory();
   const preferences = new Preferences();
-  const coverLoader = new CoverLoader({ formatter });
+  const coverService = new CoverService({ formatter });
   const toast = new Toast();
-  const siteCards = new SiteCardRenderer({ icons, formatter, api, session, toast, coverLoader });
+  const siteCards = new SiteCardRenderer({ icons, formatter, api, session, toast, cover: coverService });
   const topbar = new Topbar({ icons, formatter, session, history, api });
 
   MP.icon = (name, cls, size) => icons.icon(name, cls, size);
@@ -1083,7 +1140,7 @@
   MP.writeFlag = (key, on) => preferences.writeFlag(key, on);
   MP.vcard = (site, opt) => siteCards.vcard(site, opt);
   MP.rowCover = (thumb, site) => siteCards.rowCover(thumb, site);
-  MP.attachPeek = (card, site, cover) => coverLoader.attachPeek(card, site, cover);
+  MP.cover = coverService;
   MP.renderCards = (box, sites, opt) => siteCards.renderCards(box, sites, opt);
   MP.toast = (msg) => toast.toast(msg);
 })();

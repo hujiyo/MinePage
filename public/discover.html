@@ -49,38 +49,23 @@
   // 内容全部来自管理后台配置（/api/banners）：只返回启用中、且站点仍在线的。
   // 只有一条时不自动轮播，也不显示圆点。
   class BannerCarousel {
-    // 轮播位里显示站点真实首屏：和卡片封面同一套虚拟视口（1280×720，按宽度等比缩放，
-    // 多出来的高度由 .banner 的 overflow:hidden 裁掉）。固定 720 是为了让站点的
-    // 100vh 全屏首屏按真实尺寸排版——视口高度乱改会让 hero 被压扁或撑出可见区。
-    static PREVIEW_W = 1280;
-    static PREVIEW_H = 720;
     // 已载入过的轮播项不重复下载：iframe 从 DOM 里摘掉就会销毁浏览上下文，
     // 再插回去等于重新载入整站，所以这里改成「留在 DOM 里、用 hidden 隐藏」。
     // 同时最多留 CACHE_MAX 张，避免十个站点在后台一起跑动画。
     static CACHE_MAX = 3;
-
-    /** 轮播封面的取图地址：/api/sites/<用户名>/<站名>/cover。
-     *  返回的 site 里只有 owner（用户名），没有 author；拼不出来就返回空串，调用方退回渐变。 */
-    static coverUrl(site) {
-      const owner = (site.author && site.author.username) || site.owner || '';
-      if (!owner || !site.name) return '';
-      return '/api/sites/' + encodeURIComponent(owner) + '/' + encodeURIComponent(site.name) + '/cover';
-    }
 
     constructor(list) {
       this.list = list;
       this.idx = 0;
       this.timer = null;
       this.resizeTimer = null;
-      this.mounted = []; // 已挂进 el 的 bpreview，按载入先后排序（先进先出淘汰）
+      this.layers = []; // 每张轮播一条 .mpCover__layer（内含实时首屏 iframe），先进先出淘汰
       this.el = document.createElement('div');
       this.el.className = 'banner';
 
-      // 骨架只搭一次：每次 paint 都重写 innerHTML 会把预览 iframe 一起冲掉，
-      // 换一张就得重新载入整站，轮播会一直闪白。所以这里只更新文字、配色和圆点。
+      // 骨架只搭一次：换图只改文字 / 配色 / 圆点，已经载入的 iframe 原地留着，轮播不会闪白
       this.el.innerHTML =
-        '<div class="bcover"><span class="bchar"></span>'
-        + '<img class="bimg" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" hidden></div>'
+        '<div class="bcover"></div>'
         + '<div class="binfo"><b></b><span></span></div>'
         + (list.length > 1
           ? '<button type="button" class="bnav prev" title="上一张">' + MP.icon('left') + '</button>'
@@ -102,94 +87,50 @@
           + '/' + encodeURIComponent(this.list[this.idx].site.name);
       });
 
-      // 窗口缩放后 banner 的宽高都变了，缩放比例得重算：等尺寸稳定了再重建一次预览，
-      // 否则画面会按旧比例拉伸（拖拽过程中每帧重建代价太高）。
+      // 窗口缩放后 banner 宽高都变了，缩放比例得重算，否则画面会按旧比例拉伸
       window.addEventListener('resize', () => {
         clearTimeout(this.resizeTimer);
-        this.resizeTimer = setTimeout(() => {
-          const b = this.list[this.idx];
-          this.mountPreview(b, b.site.hasCover ? BannerCarousel.coverUrl(b.site) : '');
-        }, 200);
+        this.resizeTimer = setTimeout(() => MP.cover.refit(this.currentLayer()), 200);
       });
     }
 
-    mountPreview(b, coverUrl) {
-      const el = this.el;
-      // 换图前先把所有预览藏起来，避免上一张的残影盖在新渐变上；
-      // 同时撤掉 hasPreview，新画面出来前先用渐变 + 大字占位。
-      this.mounted.forEach((f) => { f.hidden = true; });
-      el.classList.remove('hasPreview');
-      this.syncCover(coverUrl);
-      // 没有作者名就拼不出站点地址（老数据 / 站点已删），保持渐变占位即可
-      if (!b.site.owner) return;
-      const w = el.clientWidth;
-      if (!w) return; // 还没布局好（隐藏 / 刚挂载），等 resize 或下一轮再补
-
-      let frame = this.mounted.find((f) => f.dataset.bid === String(b.id));
-      if (!frame) {
-        frame = document.createElement('iframe');
-        frame.className = 'bpreview';
-        frame.dataset.bid = String(b.id);
-        frame.referrerPolicy = 'no-referrer';
-        // 只给脚本不给同源：站点 JS 照常跑，但摸不到父页面和 cookie
-        frame.sandbox = 'allow-scripts';
-        frame.setAttribute('scrolling', 'no');
-        frame.style.width = BannerCarousel.PREVIEW_W + 'px';
-        frame.style.height = BannerCarousel.PREVIEW_H + 'px';
-        frame.style.transformOrigin = '0 0';
-        frame.addEventListener('load', () => {
-          frame.dataset.loaded = '1';
-          frame.classList.add('loaded');   // 淡入，见 style.css 的 .bpreview
-          // 只有当前在用的那张才让大字退场；后台缓存的旧 iframe 晚到时不能抢这个状态
-          if (!frame.hidden) el.classList.add('hasPreview');
-        }, { once: true });
-        // 首屏通常很快画完，不必等整站下完才露脸；到点先显示，没画出来的部分透出渐变占位
-        setTimeout(() => {
-          if (frame.hidden) return;
-          frame.classList.add('loaded');
-          el.classList.add('hasPreview');
-        }, 900);
-        frame.src = '/qwq/' + encodeURIComponent(b.site.owner) + '/'
-          + encodeURIComponent(b.site.name) + '/?mpcover=1';
-        this.mounted.push(frame);
-        // 超出上限就把最早的那张彻底移除（它的浏览上下文也随之释放）
-        while (this.mounted.length > BannerCarousel.CACHE_MAX) {
-          const old = this.mounted.shift();
-          if (old !== frame) old.remove();
-        }
-        const info = el.querySelector('.binfo');
-        if (info) el.insertBefore(frame, info);
-        else el.appendChild(frame);
-      }
-
-      // 复用时要按 banner 当前宽度重算缩放（窗口尺寸变了）
-      frame.style.transform = 'scale(' + (w / BannerCarousel.PREVIEW_W) + ')';
-      frame.hidden = false;
-      if (frame.dataset.loaded === '1') {
-        frame.classList.add('loaded');
-        el.classList.add('hasPreview');
-      }
+    currentLayer() {
+      const b = this.list[this.idx];
+      return this.layers.find((x) => x.dataset.bid === String(b.id)) || null;
     }
 
     /**
-     * 自定义封面（管理后台给站点设的图）。站点有实时首屏 iframe 时不必要，
-     * 只在 iframe 还没出来 / 站点没有作者名时兜一层，图挂了就退回大字。
+     * 当前这张的站点实时首屏：有就复用已载入的 layer，没有就建一条并交给 CoverService。
+     * 换图时先把所有 layer 藏起来，等新的一张 ready 再由 .banner.hasPreview 控制占位淡出。
      */
-    syncCover(url) {
-      const img = this.el.querySelector('.bimg');
-      if (!img) return;
-      if (!url) {
-        img.hidden = true;
-        img.removeAttribute('src');
-        return;
+    mountPreview(b) {
+      const el = this.el;
+      const desc = MP.cover.describe(b.site);
+      this.layers.forEach((x) => { x.hidden = true; });
+      el.classList.remove('hasPreview');
+
+      let layer = this.layers.find((x) => x.dataset.bid === String(b.id));
+      if (!layer) {
+        layer = document.createElement('div');
+        layer.className = 'mpCover__layer';
+        layer.dataset.bid = String(b.id);
+        el.appendChild(layer);
+        this.layers.push(layer);
+        // 超出上限就把最早的那张彻底移除（浏览上下文随之释放）
+        while (this.layers.length > BannerCarousel.CACHE_MAX) {
+          const old = this.layers.shift();
+          if (old === layer) continue;
+          MP.cover.destroy(old);
+          old.remove();
+        }
       }
-      if (img.getAttribute('src') !== url) {
-        img.onerror = () => { img.hidden = true; };
-        img.onload = () => { img.hidden = false; };
-        img.src = url;
-      } else {
-        img.hidden = false;
-      }
+      layer.hidden = false;
+      const frame = MP.cover.ensureFrame(layer, desc, {
+        onReady: () => { if (!layer.hidden) el.classList.add('hasPreview'); },
+      });
+      MP.cover.refit(layer);
+      if (frame && !frame.mpState.armed) frame.mpArm();
+      if (frame && frame.dataset.loaded === '1') el.classList.add('hasPreview');
     }
 
     paint() {
@@ -197,14 +138,12 @@
       const el = this.el;
       const title = b.title || b.site.title || b.site.name;
       const sub = b.subtitle || b.site.description || '';
-      const coverUrl = b.site.hasCover ? BannerCarousel.coverUrl(b.site) : '';
-      el.style.background = MP.grad(b.site);
-      // 大字占位：没有自定义封面时当背景字用，有封面/有实时预览时由 CSS 淡出
-      el.querySelector('.bchar').textContent = MP.initial(b.site);
+      // 占位（渐变 + 首字 + 自定义封面图）与卡片共用同一套
+      MP.cover.paint(el.querySelector('.bcover'), MP.cover.describe(b.site), { variant: 'banner' });
       el.querySelector('.binfo b').textContent = title;
       el.querySelector('.binfo span').textContent = sub;
       el.querySelectorAll('.bdots i').forEach((d, i) => d.classList.toggle('on', i === this.idx));
-      this.mountPreview(b, coverUrl);
+      this.mountPreview(b);
     }
 
     go(i) {

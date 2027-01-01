@@ -740,18 +740,9 @@ class ViewPage {
 
     const thumb = document.createElement('div');
     thumb.className = 'relThumb';
-    thumb.style.background = MP.grad(s);
-    thumb.textContent = MP.initial(s);
-    if (s.hasCover && s.author && s.author.username) {
-      const img = document.createElement('img');
-      img.alt = '';
-      img.loading = 'lazy';
-      img.referrerPolicy = 'no-referrer';
-      img.addEventListener('error', () => img.remove());
-      img.src = '/api/sites/' + encodeURIComponent(s.author.username)
-        + '/' + encodeURIComponent(s.name) + '/cover';
-      thumb.appendChild(img);
-    }
+    // 与观看历史行同一套封面：渐变 + 首字打底，有自定义封面就盖上去；
+    // 侧栏条目太密，不拉站点实时首屏（live: 'off'），打开页面不会被这里拖慢
+    MP.cover.mount(thumb, MP.cover.describe(s), { variant: 'row', live: 'off', peek: false });
     const views = document.createElement('span');
     views.className = 'rviews';
     views.innerHTML = MP.icon('view') + MP.fmtNum(s.views);

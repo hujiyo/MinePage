@@ -56,125 +56,8 @@
      1. 实时首屏封面（16:10 等比缩放）
      ---------------------------------------------------------- */
 
-  class LiveCover {
-    constructor(pool, box, url) {
-      this.pool = pool;
-      this.box = box;
-      this.url = url;
-      this.armed = false;
-      this.released = false;
-      this.dwell = null;
-      this.frame = null;
-    }
-
-    release() {
-      if (this.released) return;
-      this.released = true;
-      this.pool.busy = Math.max(0, this.pool.busy - 1);
-      this.pool.pump();
-    }
-
-    arm() {
-      const box = this.box;
-      if (this.armed || !box.isConnected || !box.clientWidth) return;
-      this.armed = true;
-      this.pool.busy += 1;
-
-      const frame = document.createElement('iframe');
-      frame.className = 'liveFrame';
-      frame.referrerPolicy = 'no-referrer';
-      // 只给脚本不给同源：站点 JS 照常跑，但摸不到父页面与 cookie
-      frame.sandbox = 'allow-scripts';
-      frame.setAttribute('scrolling', 'no');
-      this.pool.fit(frame, box);
-
-      frame.addEventListener('load', () => {
-        frame.classList.add('on');
-        this.release();
-      }, { once: true });
-      // 首屏通常很快画出来，不必等整站（含首屏外资源）下完才露脸
-      setTimeout(() => { if (frame) frame.classList.add('on'); }, 900);
-      setTimeout(() => this.release(), CoverPool.CTIMEOUT);
-
-      box.appendChild(frame);
-      frame.src = this.url + (this.url.indexOf('?') === -1 ? '?' : '&') + 'mpcover=1';
-
-      if (typeof ResizeObserver !== 'undefined') {
-        new ResizeObserver(() => { if (frame) this.pool.fit(frame, box); }).observe(box);
-      }
-      this.frame = frame;
-    }
-
-    enqueue() {
-      this.pool.queue.push(() => this.arm());
-      this.pool.pump();
-    }
-
-    observe() {
-      if (typeof IntersectionObserver !== 'undefined') {
-        const io = new IntersectionObserver((entries) => {
-          entries.forEach((en) => {
-            if (en.isIntersecting) {
-              if (!this.dwell) this.dwell = setTimeout(() => { io.disconnect(); this.enqueue(); }, CoverPool.CDWELL);
-            } else if (this.dwell) {
-              clearTimeout(this.dwell);
-              this.dwell = null;
-            }
-          });
-        }, { threshold: 0.02 });
-        io.observe(this.box);
-      } else {
-        this.enqueue();
-      }
-    }
-  }
-
-  class CoverPool {
-    // 虚拟视口：与首页封面同思路，桌面布局才能正常展开；
-    // 视口高度按 16:10 算，缩放到封面框里正好铺满。
-    static CVW = 1280;
-    static CVH = 800;
-    static CMAX = 3;      // 并发闸门：同时最多载入 3 张，其余排队
-    static CDWELL = 400;  // 进视口停留 400ms 才排队，快速滚过的卡片不浪费流量
-    static CTIMEOUT = 6000;
-
-    constructor() {
-      this.busy = 0;
-      this.queue = [];
-    }
-
-    pump() {
-      while (this.busy < CoverPool.CMAX && this.queue.length) this.queue.shift()();
-    }
-
-    /** 把 iframe 按容器尺寸等比缩放并居中（容器比例不是 16:10 时留白，不裁切）。 */
-    fit(frame, box) {
-      const w = box.clientWidth;
-      const h = box.clientHeight;
-      if (!w || !h) return false;
-      const s = Math.min(w / CoverPool.CVW, h / CoverPool.CVH);
-      frame.style.width = CoverPool.CVW + 'px';
-      frame.style.height = CoverPool.CVH + 'px';
-      frame.style.left = ((w - CoverPool.CVW * s) / 2) + 'px';
-      frame.style.top = ((h - CoverPool.CVH * s) / 2) + 'px';
-      frame.style.transform = 'scale(' + s + ')';
-      return true;
-    }
-
-    /**
-     * 给一个封面框挂上站点实时首屏。
-     * @param {HTMLElement} box 需要有确定尺寸（CSS aspect-ratio 保证）
-     * @param {string} url 站点入口地址，函数自己补 ?mpcover=1
-     */
-    mount(box, url) {
-      if (!box || !url) return;
-      box.textContent = '';
-      box.classList.add('liveCover');
-      new LiveCover(this, box, url).observe();
-    }
-  }
-
   /* ----------------------------------------------------------
+     2. 通用小弹窗  /* ----------------------------------------------------------
      2. 通用小弹窗：ask（选择题）/ alert（只有确定）
      ---------------------------------------------------------- */
 
@@ -1977,8 +1860,10 @@
   MP.loadSiteMessages = studioApi.loadSiteMessages.bind(studioApi);
   MP.sendSiteMessage = studioApi.sendSiteMessage.bind(studioApi);
 
-  const coverPool = new CoverPool();
-  MP.liveCover = coverPool.mount.bind(coverPool);
+  // 实时首屏封面统一交给 app.js 的 CoverService（草稿卡是 16:10 视口，1280×800）
+  MP.liveCover = (box, url) => MP.cover.mount(box, MP.cover.fromUrl(url), {
+    variant: 'card', live: 'auto', peek: false, view: { w: 1280, h: 800 },
+  });
 
   const dialogs = new UiDialogs();
   MP.alertLink = dialogs.alertLink.bind(dialogs);
