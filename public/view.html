@@ -740,9 +740,9 @@ class ViewPage {
 
     const thumb = document.createElement('div');
     thumb.className = 'relThumb';
-    // 与观看历史行同一套封面：渐变 + 首字打底，有自定义封面就盖上去；
-    // 侧栏条目太密，不拉站点实时首屏（live: 'off'），打开页面不会被这里拖慢
-    MP.cover.mount(thumb, MP.cover.describe(s), { variant: 'row', live: 'off', peek: false });
+    // 与观看历史行、卡片同一套封面：渐变 + 首字打底，有自定义封面就盖上去，
+    // 否则滚进视口后自动挂站点实时首屏（live: 'auto'，懒加载 + 并发闸门）
+    MP.cover.mount(thumb, MP.cover.describe(s), { variant: 'row', live: 'auto', peek: false });
     const views = document.createElement('span');
     views.className = 'rviews';
     views.innerHTML = MP.icon('view') + MP.fmtNum(s.views);
@@ -1199,4 +1199,3 @@ new ViewPage().init();
 </script>
 </body>
 </html>
-

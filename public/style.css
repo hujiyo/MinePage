@@ -1528,6 +1528,7 @@ body.watch-page { background: var(--panel); }
 }
 .relThumb .rviews {
   position: absolute;
+  z-index: 2; /* 压在实时首屏 iframe（.mpCover__frame 是 1）之上，否则播放量被盖住 */
   left: 6px;
   bottom: 4px;
   display: flex;
@@ -3968,4 +3969,3 @@ body.dragging .wsFrame { pointer-events: none; }
   .homeGrid { grid-template-columns: 1fr; }
   .homeSide { position: static; }
 }
-
