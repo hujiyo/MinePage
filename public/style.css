@@ -2151,6 +2151,14 @@ code.token {
   gap: 12px;
   margin: 0 0 6px;
 }
+/* 右上角操作：次要的「MCP 接入」在左，主按钮「新建网页」在右 */
+.studioHeadActions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
 
 .draftGrid {
   display: grid;

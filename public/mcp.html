@@ -3,52 +3,18 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>账号设置 · MinePage</title>
+<title>MCP 接入 · MinePage</title>
 <link rel="stylesheet" href="/_assets/style.css">
 </head>
 <body>
 <main class="page">
-  <h1>账号设置</h1>
-  <p class="sub" id="who">加载中…</p>
-
-  <div class="panel" style="max-width:560px">
-    <h2>修改密码</h2>
-    <p class="hint" style="margin:-6px 0 16px">这种方式需要通过邮箱验证码校验，比 <a href="/account">个人中心</a> 里的方式更安全。</p>
-
-    <form id="form" novalidate hidden>
-      <label class="field">
-        <span class="label">当前密码</span>
-        <input id="currentPassword" type="password" autocomplete="current-password">
-      </label>
-
-      <label class="field">
-        <span class="label">邮箱验证码</span>
-        <div class="code-row">
-          <input id="code" inputmode="numeric" autocomplete="one-time-code"
-                 maxlength="6" placeholder="6 位数字">
-          <button type="button" class="ghost" id="sendCode">发送验证码</button>
-        </div>
-        <span class="hint" id="codeHint">发送到上面的绑定邮箱，10 分钟内有效</span>
-      </label>
-
-      <label class="field">
-        <span class="label">新密码</span>
-        <input id="newPassword" type="password" autocomplete="new-password">
-        <span class="hint">至少 6 位，且不能和当前密码一样</span>
-      </label>
-
-      <button type="submit" class="block" id="submit">修改密码</button>
-    </form>
-  </div>
-
-  <div id="msg" class="result" hidden></div>
+  <h1 style="margin:0">MCP 接入</h1>
+  <p class="sub">让 AI 直接帮你管页面：建一把密钥填进 Claude、Cursor 这类 AI 客户端的 MCP 配置，之后就能直接对话建站、改内容、管文件，不用再回这个网页操作。</p>
 
   <section class="panel" id="mcpSection" hidden>
-    <h2>MCP 接入（让 AI 直接帮你管页面）</h2>
+    <h2>密钥管理</h2>
     <p class="hint">
-      建一把密钥填进 Claude、Cursor 这类 AI 客户端的 MCP 配置，之后就能直接对话建站、
-      改内容、管文件，不用再回这个网页操作。密钥相当于你的账户令牌，只在这里显示一次，
-      怀疑泄露就立刻吊销。
+      密钥相当于你的账户令牌，只在创建时显示一次，怀疑泄露就立刻吊销。
     </p>
 
     <div class="row token-create">
@@ -90,19 +56,9 @@
 <script src="/_assets/app.js"></script>
 <script>
 (() => {
-  class SettingsPage {
+  /** MCP 接入页：创建 / 列出 / 吊销当前账号的 MCP 密钥，并给出客户端配置命令。 */
+  class McpTokensPage {
     constructor() {
-      this.form = document.getElementById('form');
-      this.msg = document.getElementById('msg');
-      this.who = document.getElementById('who');
-      this.codeInput = document.getElementById('code');
-      this.sendCodeBtn = document.getElementById('sendCode');
-      this.codeHint = document.getElementById('codeHint');
-      this.countdown = 0;
-      this.timer = null;
-
-      // ---------------------------------------------------------------- MCP 密钥
-
       this.mcpSection = document.getElementById('mcpSection');
       this.tokenLabel = document.getElementById('tokenLabel');
       this.createTokenBtn = document.getElementById('createToken');
@@ -111,13 +67,6 @@
       this.tokenTable = document.getElementById('tokenTable');
       this.tokenBody = document.getElementById('tokenBody');
       this.tokenEmpty = document.getElementById('tokenEmpty');
-    }
-
-    /** 在改密码表单下面的结果条里显示提示；不会自动消失，下一次调用直接覆盖。 */
-    showMsg(ok, text) {
-      this.msg.hidden = false;
-      this.msg.className = 'result ' + (ok ? 'ok' : 'err');
-      this.msg.textContent = text;
     }
 
     /**
@@ -134,77 +83,6 @@
       return res.json();
     }
 
-    /**
-     * 禁用「发送验证码」按钮并按秒倒计时，结束后把文案改成「重新发送」。
-     * 副作用：覆盖实例字段 this.timer，且不会先清掉上一个计时器 —— 所以只在按钮已经被禁用的
-     * 场景下调用（本文件只在发送成功之后调），别在别处随手调。
-     */
-    startCountdown(seconds) {
-      this.countdown = seconds;
-      this.sendCodeBtn.disabled = true;
-      this.timer = setInterval(() => {
-        this.countdown -= 1;
-        if (this.countdown <= 0) {
-          clearInterval(this.timer);
-          this.sendCodeBtn.disabled = false;
-          this.sendCodeBtn.textContent = '重新发送';
-        } else {
-          this.sendCodeBtn.textContent = this.countdown + ' 秒';
-        }
-      }, 1000);
-    }
-
-    async onSendCode() {
-      this.sendCodeBtn.disabled = true;
-      try {
-        const data = await this.post('/api/auth/send-code', { purpose: 'change' });
-
-        if (data.ok) {
-          this.codeHint.textContent = data.dev
-            ? '验证码已生成（未配置 SMTP，请到服务器控制台查看）'
-            : '验证码已发送，10 分钟内有效';
-          this.startCountdown(60);
-        } else {
-          this.codeHint.textContent = data.message || '发送失败';
-          this.sendCodeBtn.disabled = false;
-        }
-      } catch (err) {
-        this.codeHint.textContent = '网络出问题了：' + err.message;
-        this.sendCodeBtn.disabled = false;
-      }
-    }
-
-    async onSubmit(e) {
-      e.preventDefault();
-
-      if (!/^\d{6}$/.test(this.codeInput.value.trim())) {
-        this.showMsg(false, '请输入 6 位邮箱验证码');
-        return;
-      }
-
-      const button = document.getElementById('submit');
-      button.disabled = true;
-
-      try {
-        const data = await this.post('/api/auth/password', {
-          currentPassword: document.getElementById('currentPassword').value,
-          code: this.codeInput.value.trim(),
-          newPassword: document.getElementById('newPassword').value,
-        });
-
-        if (data.ok) {
-          this.showMsg(true, '密码已修改，其他设备已被退出登录');
-          this.form.reset();
-        } else {
-          this.showMsg(false, data.message || '修改失败');
-        }
-      } catch (err) {
-        this.showMsg(false, '网络出问题了：' + err.message);
-      } finally {
-        button.disabled = false;
-      }
-    }
-
     /** 造一个元素，可带 class 和文本；text 传 undefined 就不设 textContent，方便后面自己塞子节点。 */
     el(tag, text, className) {
       const node = document.createElement(tag);
@@ -213,7 +91,7 @@
       return node;
     }
 
-    /** MCP 密钥区域的专用提示条；和改密码那条（showMsg）是两个不同的 DOM，互不影响。 */
+    /** MCP 密钥区域的提示条。 */
     showTokenMsg(ok, text) {
       this.tokenMsg.hidden = false;
       this.tokenMsg.className = 'result ' + (ok ? 'ok' : 'err');
@@ -332,8 +210,6 @@
     }
 
     init() {
-      this.sendCodeBtn.addEventListener('click', () => this.onSendCode());
-      this.form.addEventListener('submit', (e) => this.onSubmit(e));
       this.createTokenBtn.addEventListener('click', () => this.onCreateToken());
       this.tokenLabel.addEventListener('keydown', (e) => {
         if (e.key === 'Enter') this.createTokenBtn.click();
@@ -349,20 +225,18 @@
           return;
         }
 
-        this.who.textContent = '登录账号：' + me.email;
-        this.form.hidden = false;
-
         this.mcpSection.hidden = false;
         document.getElementById('mcpOrigin').textContent = location.origin;
         await this.loadTokens();
       } catch {
-        this.who.textContent = '加载失败，刷新试试';
+        this.mcpSection.hidden = false;
+        this.showTokenMsg(false, '加载失败，刷新试试');
       }
     }
   }
 
-  MP.topbar();
-  new SettingsPage().init();
+  MP.topbar({ active: 'create' });
+  new McpTokensPage().init();
 })();
 </script>
 </body>

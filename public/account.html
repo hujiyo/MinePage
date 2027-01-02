@@ -87,15 +87,21 @@
 
   <section class="panel">
     <h2>修改密码</h2>
+    <p class="hint" style="margin:-6px 0 16px">通过绑定邮箱的验证码校验；改完后其他设备会被退出登录。</p>
     <form id="passForm" novalidate>
       <label class="field">
-        <span class="label">当前密码</span>
-        <input id="oldPass" type="password" autocomplete="current-password">
+        <span class="label">邮箱验证码</span>
+        <div class="code-row">
+          <input id="passCode" inputmode="numeric" autocomplete="one-time-code"
+                 maxlength="6" placeholder="6 位数字">
+          <button type="button" class="ghost" id="sendPassCode">发送验证码</button>
+        </div>
+        <span class="hint" id="passCodeHint">发送到上面的绑定邮箱，10 分钟内有效</span>
       </label>
       <label class="field">
         <span class="label">新密码</span>
         <input id="newPass" type="password" autocomplete="new-password">
-        <span class="hint">至少 6 位。带邮箱验证码的更安全的方式在 <a href="/settings">账号设置</a> 里。</span>
+        <span class="hint">至少 6 位，且不能和当前密码一样</span>
       </label>
       <button type="submit" id="passSubmit">修改密码</button>
     </form>
@@ -110,6 +116,11 @@
   class AccountPage {
     constructor() {
       this.msg = document.getElementById('msg');
+      this.passCode = document.getElementById('passCode');
+      this.sendPassCodeBtn = document.getElementById('sendPassCode');
+      this.passCodeHint = document.getElementById('passCodeHint');
+      this.passCountdown = 0;
+      this.passTimer = null;
       this.LEDGER_TEXT = {
         register: '注册赠送',
         signin: '每日签到',
@@ -217,18 +228,57 @@
       }
     }
 
+    /** 给绑定邮箱发一封改密码验证码（purpose=change，服务端按登录态取邮箱）。 */
+    async onSendPassCode() {
+      const btn = this.sendPassCodeBtn;
+      btn.disabled = true;
+      try {
+        const data = await this.postJson('/api/auth/send-code', { purpose: 'change' });
+        if (data.ok) {
+          this.passCodeHint.textContent = data.dev
+            ? '验证码已生成（未配置 SMTP，请到服务器控制台查看）'
+            : '验证码已发送，10 分钟内有效';
+          this.startPassCountdown(60);
+        } else {
+          this.passCodeHint.textContent = data.message || '发送失败';
+          btn.disabled = false;
+        }
+      } catch (err) {
+        this.passCodeHint.textContent = '网络出问题了：' + err.message;
+        btn.disabled = false;
+      }
+    }
+
+    /** 「发送验证码」按钮的倒计时；结束后文案改成「重新发送」。 */
+    startPassCountdown(seconds) {
+      this.passCountdown = seconds;
+      this.sendPassCodeBtn.disabled = true;
+      clearInterval(this.passTimer);
+      this.passTimer = setInterval(() => {
+        this.passCountdown -= 1;
+        if (this.passCountdown <= 0) {
+          clearInterval(this.passTimer);
+          this.sendPassCodeBtn.disabled = false;
+          this.sendPassCodeBtn.textContent = '重新发送';
+        } else {
+          this.sendPassCodeBtn.textContent = this.passCountdown + ' 秒';
+        }
+      }, 1000);
+    }
+
+    /** 改密码：邮箱验证码 + 新密码（服务端校验验证码并踢掉其他设备）。 */
     async onPassSubmit(e) {
       e.preventDefault();
       const button = document.getElementById('passSubmit');
       button.disabled = true;
 
       try {
-        const data = await this.postJson('/api/account/password', {
-          currentPassword: document.getElementById('oldPass').value,
+        const data = await this.postJson('/api/auth/password', {
+          code: this.passCode.value.trim(),
           newPassword: document.getElementById('newPass').value,
         });
         if (data.ok) {
-          this.showMsg(true, '密码已修改');
+          this.showMsg(true, '密码已修改，其他设备已被退出登录');
           document.getElementById('passForm').reset();
         } else {
           this.showMsg(false, data.message || '修改失败');
@@ -331,6 +381,7 @@
       document.getElementById('nameForm').addEventListener('submit', (e) => this.onNameSubmit(e));
       document.getElementById('bioForm').addEventListener('submit', (e) => this.onBioSubmit(e));
       document.getElementById('passForm').addEventListener('submit', (e) => this.onPassSubmit(e));
+      this.sendPassCodeBtn.addEventListener('click', () => this.onSendPassCode());
       document.getElementById('deleteForm').addEventListener('submit', (e) => this.onDeleteSubmit(e));
       document.getElementById('redeemQuota').addEventListener('click', () => this.onRedeemQuota());
       this.boot();

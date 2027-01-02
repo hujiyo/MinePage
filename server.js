@@ -66,7 +66,7 @@ export class MinePageServer {
   ['GET', /^\/workspace\/([a-z0-9-]+)$/, (...args) => this.pages.handleWorkspacePage(...args)],
   ['GET', /^\/edit\/([a-z0-9-]+)$/, (...args) => this.pages.handleSiteEditPage(...args)],
   ['GET', /^\/admin$/, (...args) => this.pages.handleAdminPage(...args)],
-  ['GET', /^\/settings$/, (...args) => this.pages.handleSettingsPage(...args)],
+  ['GET', /^\/mcp-tokens$/, (...args) => this.pages.handleMcpTokensPage(...args)],
   ['GET', /^\/forgot$/, (...args) => this.pages.handleForgotPage(...args)],
   ['GET', /^\/_assets\/([a-zA-Z0-9._-]+)$/, (...args) => this.assets.handleAsset(...args)],
 
