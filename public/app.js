@@ -1043,18 +1043,6 @@
       sites.forEach((s) => box.appendChild(this.vcard(s, opt)));
     }
 
-    /**
-     * 列表行的小封面（历史这类 112px 缩略图）：和卡片封面同一套来源——
-     * 自定义上传图 > 站点实时首屏 > 调用方先铺好的渐变+首字。
-     * 加载策略用 live:'auto'：滚进视口后和卡片一样自动挂实时首屏（懒加载 + 并发闸门），
-     * 不是等悬停才加载。行内缩略图太小，不挂悬停下翻（放大预览在这个尺寸上没有意义），
-     * 只显示站点首屏静帧，观感与卡片未悬停时一致。
-     */
-    rowCover(thumb, site) {
-      if (!thumb || !site) return;
-      this.cover.mount(thumb, this.cover.describe(site), { variant: 'row', live: 'auto', peek: false });
-
-    }
   }
 
   /* ----------------------------------------------------------
@@ -1122,7 +1110,6 @@
   MP.readFlag = (key) => preferences.readFlag(key);
   MP.writeFlag = (key, on) => preferences.writeFlag(key, on);
   MP.vcard = (site, opt) => siteCards.vcard(site, opt);
-  MP.rowCover = (thumb, site) => siteCards.rowCover(thumb, site);
   MP.cover = coverService;
   MP.renderCards = (box, sites, opt) => siteCards.renderCards(box, sites, opt);
   MP.toast = (msg) => toast.toast(msg);

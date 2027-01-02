@@ -58,32 +58,30 @@
         this.groupsBox.appendChild(h);
 
         const box = document.createElement('div');
-        box.className = 'rows';
-        list.forEach((r) => box.appendChild(this.rowItem(r)));
+        box.className = 'cards';
+        list.forEach((r) => box.appendChild(this.recordCard(r)));
         this.groupsBox.appendChild(box);
       });
     }
 
-    rowItem(site) {
-      const el = document.createElement('div');
-      el.className = 'rowItem';
-      // 缩略图先留空盒：渐变底、首字、真封面都由 MP.rowCover（CoverService）画；
-      // 这里再写一遍首字会和 .mpCover__char 叠成两个
-      el.innerHTML =
-        '<div class="rthumb"></div>'
-        + '<div class="grow">'
-        +   '<div class="t"><a href="' + MP.viewUrl(site) + '">' + MP.esc(site.title || site.name) + '</a></div>'
-        +   '<div class="d">' + MP.esc(site.author.name) + ' · ' + MP.esc(site.tagLabel || MP.tagLabel(site.tag))
-        +     ' · ' + MP.fmtNum(site.views) + ' 次浏览</div>'
-        + '</div>'
-        + '<span class="muted" style="font-size:12px;flex:none">' + MP.fmtTime(site.viewedAt) + '</span>'
-        + '<button type="button" class="ghost tiny" title="删除这条记录">删除</button>';
-
-      // 封面与首页 / 发现 / 收藏同一套来源：自定义上传图 > 站点实时首屏 >
-      // 渐变 + 首字（加载失败或超时自动回落）
-      MP.rowCover(el.querySelector('.rthumb'), site);
-
-      el.querySelector('button').addEventListener('click', async () => {
+    /**
+     * 一条观看记录 = 全站统一的站点卡片 vcard（和收藏页同款），
+     * 底部操作条里放浏览时间和「移除」按钮（收藏页的「移除」也在这个位置）。
+     */
+    recordCard(site) {
+      const card = MP.vcard(site);
+      const ops = card.querySelector('.vops');
+      const time = document.createElement('span');
+      time.className = 'htime';
+      time.textContent = MP.fmtTime(site.viewedAt);
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'op';
+      del.title = '删除这条记录';
+      del.textContent = '移除';
+      del.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        e.preventDefault();
         try {
           // 历史按站点删除：/api/history/<用户名>/<站名>
           await MP.api('/api/history/' + encodeURIComponent(site.author.username)
@@ -95,7 +93,9 @@
           MP.toast(err.message);
         }
       });
-      return el;
+      ops.appendChild(time);
+      ops.appendChild(del);
+      return card;
     }
 
     async onClear() {

@@ -375,7 +375,7 @@ section { margin-top: 32px; }
      .mpCover__char   渐变底上的首字占位
      .mpCover__img    自定义上传封面（真图层）
      .mpCover__frame  站点实时首屏 iframe（就绪后淡入）
-   字号由修饰符决定：--card / --row / --banner
+   字号由修饰符决定：--card / --banner
    ============================================================ */
 .mpCover { position: relative; }
 .mpCover__char {
@@ -386,7 +386,6 @@ section { margin-top: 32px; }
   line-height: 1;
 }
 .mpCover--card .mpCover__char { font-size: 44px; }
-.mpCover--row .mpCover__char { font-size: 18px; }
 .mpCover--banner .mpCover__char { font-size: 44px; opacity: .9; }
 
 .mpCover__img {
@@ -435,9 +434,11 @@ section { margin-top: 32px; }
   clip: rect(0 0 0 0);
 }
 
-/* 卡片操作条：只放页面自己注入的操作（收藏页「移除」等），内置赞/藏按钮已移除 */
-.vops { display: flex; gap: 8px; padding: 0 12px 12px; }
+/* 卡片操作条：只放页面自己注入的操作（收藏页「移除」、观看历史的时间 +「移除」等），内置赞/藏按钮已移除 */
+.vops { display: flex; align-items: center; gap: 8px; padding: 0 12px 12px; }
 .vops:empty { display: none; }
+/* 观看历史卡片底部左侧的浏览时间（右侧是「移除」按钮） */
+.htime { margin-right: auto; color: var(--muted); font-size: 12px; line-height: 1.4; }
 .op {
   background: transparent;
   border: 1px solid var(--border);
@@ -772,20 +773,6 @@ section { margin-top: 32px; }
   border-radius: 50%;
   background: var(--pink);
   flex: none;
-}
-
-/* 列表行左侧缩略图（历史）：外壳只管尺寸与圆角，里面由 .mpCover__* 负责 */
-.rthumb {
-  position: relative;
-  overflow: hidden;
-  width: 112px;
-  aspect-ratio: 16 / 9;
-  border-radius: 6px;
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  user-select: none;
 }
 
 /* ============================================================
@@ -1828,7 +1815,6 @@ body.view-fs.snap-collapsed .snapHandle { display: flex; }
   .page { padding: 12px 12px 40px; }
   .page.wide { max-width: none; }
   .cards { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
-  .rthumb { width: 84px; font-size: 15px; }
   .rowItem { flex-wrap: wrap; }
   .rowItem > .muted { margin-left: auto; }
   .panel { padding: 14px 14px; }
