@@ -10,7 +10,10 @@
 <main class="page">
   <div class="studioHead">
     <h1 style="margin:0">创作</h1>
-    <button type="button" id="newBtn">新建网页</button>
+    <div class="studioHeadActions">
+      <button type="button" class="ghost" id="mcpBtn">MCP 接入</button>
+      <button type="button" id="newBtn">新建网页</button>
+    </div>
   </div>
   <p class="sub">草稿随便改、反复发布；发布出来的正式页面在个人主页「作品」里管理。</p>
 
@@ -756,6 +759,7 @@ class SitesPage {
     });
 
     document.getElementById('newBtn').addEventListener('click', () => { location.href = '/new'; });
+    document.getElementById('mcpBtn').addEventListener('click', () => { location.href = '/mcp-tokens'; });
 
     MP.me().then(async (me) => {
       if (!me) {

@@ -6,7 +6,7 @@
 
 **站名只在自己名下唯一**：两个人都能有一个叫 `study` 的页面，地址分别是
 `/qwq/alice/study` 和 `/qwq/bob/study`。所以站名不用抢，平台路由也不再跟站名
-抢根路径（`/admin`、`/settings` 这些永远是平台的）。每人最多 10 个站点。
+抢根路径（`/admin`、`/mcp-tokens` 这些永远是平台的）。每人最多 10 个站点。
 
 ## 跑起来
 
@@ -66,7 +66,7 @@ public/history.html           观看历史（/history）
 public/messages.html          私信（/messages）
 public/login.html             登录 / 注册（注册需邮箱验证码）
 public/forgot.html            找回密码
-public/settings.html          账号设置（改密码 + 创建 MCP 密钥）
+public/mcp.html               MCP 接入（/mcp-tokens，创建 / 吊销 MCP 密钥；从创作页右上角进入）
 public/admin.html             管理后台
 public/app.js                 公共前端脚本（顶栏 / 图标 / 站点卡片）
 public/style.css              共享样式
@@ -154,7 +154,7 @@ public/style.css              共享样式
 
 ## 接入 MCP（让 AI 直接管页面）
 
-在 `/settings` 里给密钥起个名字，创建后会得到一串 `mp_mcp_...`（**只显示这一次**），
+在创作页右上角的「MCP 接入」（`/mcp-tokens`）里给密钥起个名字，创建后会得到一串 `mp_mcp_...`（**只显示这一次**），
 然后填进 AI 客户端的 MCP 配置。之后建站、改内容、管文件都靠对话完成，不用再回网页。
 
 ```

@@ -123,7 +123,7 @@ flowchart TB
 | `LiveCover`、`CoverPool` | IIFE 内实例 | `public/studio.js` | 实时封面 iframe 的观察与有限池复用。 |
 | `AskDialog`、`PromptDialog`、`UiDialogs`、`PublishDialog`、`ImageViewer`、`ListSheet`、`AutoGrower`、`UiHelpers`、`ImageNormalizer` | IIFE 内实例/按需创建 | `public/studio.js` | 对话框、发布面板、图片查看与归一化、列表弹出层、输入框自增高及界面辅助。 |
 | `MessageRenderer`、`TraceRenderer`、`LiveTrace`、`StreamingMessage`、`AgentStreamRenderer` | IIFE 内实例/按需创建 | `public/studio.js` | 消息气泡、执行过程视图、实时流式回复与任务取消 UI。 |
-| `AccountPage`、`ForgotPasswordPage`、`LoginPage`、`SettingsPage` | 页面入口 `new XxxPage().init()` | `public/account.html`、`forgot.html`、`login.html`、`settings.html` | 账号资料、找回密码、登录注册、账号设置与 MCP 密钥。 |
+| `AccountPage`、`ForgotPasswordPage`、`LoginPage`、`McpTokensPage` | 页面入口 `new XxxPage().init()` | `public/account.html`、`forgot.html`、`login.html`、`mcp.html` | 账号资料（含邮箱验证码改密）、找回密码、登录注册与 MCP 密钥。 |
 | `DiscoverPage`、`BannerCarousel`、`UserProfilePage`、`ViewPage`、`SitesPage`、`SiteEditorPage`、`StudioNewPage`、`FavoritesPage`、`WatchHistoryPage`、`NotificationsPage`、`MessagesPage` | 页面入口 `new XxxPage().init()` | 对应 `public/discover.html`、`user.html`、`view.html`、`sites.html`、`site.html`、`studio-new.html`、`favorites.html`、`history.html`、`notifications.html`、`messages.html` | 发现与轮播、创作者主页、观看页、站点管理、单页编辑、创作入口、收藏/历史/通知/私信。 |
 | `WorkspacePage`、`CodeEditor`、`PreviewController`、`ConversationController` | `WorkspacePage` 为页面入口，其余为页内控制器 | `public/workspace.html` | 工作区总控、代码编辑、实时/历史预览、对话与模型选择。 |
 | `AdminPage`、`AdminUi`、`AdminUsersPanel`、`AdminSitesPanel`、`AdminModelsPanel`、`AdminBannersPanel` | 页面入口 `new AdminPage().init()`，分面板组合 | `public/admin.html` | 后台壳与用户、站点、模型、轮播四个面板。 |
